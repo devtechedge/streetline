@@ -1,0 +1,260 @@
+import { VEHICLE_CATALOG, createDefaultCustomization, getVehicleSpec } from './customize';
+import { ContractDef, SaveDataV1 } from './types';
+
+export const SAVE_VERSION = 1;
+export const XP_PER_PASS_TIER = 500;
+export const MAX_PASS_TIER = 30;
+
+export const RIVAL_SIDE_BETS = [
+  { id: 'rival_koda', name: 'Koda V.', car: 'Ronin ZR-7', wager: 2500 },
+  { id: 'rival_mira', name: 'Mira K.', car: 'Kestrel WR-4', wager: 5000 },
+  { id: 'rival_jules', name: 'Jules T.', car: 'Corteza V10', wager: 9000 },
+];
+
+export function createDefaultContracts(): ContractDef[] {
+  return [
+    {
+      id: 'c_drifts',
+      title: 'Sideways Specialist',
+      description: 'Complete 8 drift chains across Bayshore.',
+      metric: 'drifts',
+      target: 8,
+      progress: 0,
+      rewardCash: 9000,
+      rewardXp: 450,
+      claimed: false,
+    },
+    {
+      id: 'c_nearmiss',
+      title: 'Thread the Needle',
+      description: 'Pull off 12 near-misses in traffic.',
+      metric: 'nearMisses',
+      target: 12,
+      progress: 0,
+      rewardCash: 8500,
+      rewardXp: 400,
+      claimed: false,
+    },
+    {
+      id: 'c_smash',
+      title: 'Urban Demolition',
+      description: 'Smash 6 billboards or street barriers.',
+      metric: 'smashables',
+      target: 6,
+      progress: 0,
+      rewardCash: 7500,
+      rewardXp: 350,
+      claimed: false,
+    },
+    {
+      id: 'c_evade',
+      title: 'Ghost in the Grid',
+      description: 'Evade 2 police pursuits cleanly.',
+      metric: 'pursuitsEvaded',
+      target: 2,
+      progress: 0,
+      rewardCash: 15000,
+      rewardXp: 650,
+      claimed: false,
+    },
+    {
+      id: 'c_wins',
+      title: 'Street Champion',
+      description: 'Win 3 events in any racing mode.',
+      metric: 'racesWon',
+      target: 3,
+      progress: 0,
+      rewardCash: 18000,
+      rewardXp: 750,
+      claimed: false,
+    },
+    {
+      id: 'c_lockdown',
+      title: 'Extraction Pro',
+      description: 'Extract successfully from Lockdown.',
+      metric: 'lockdownExtracts',
+      target: 1,
+      progress: 0,
+      rewardCash: 25000,
+      rewardXp: 900,
+      claimed: false,
+    },
+  ];
+}
+
+export function createDefaultSave(): SaveDataV1 {
+  const starter = getVehicleSpec('solara_sc');
+  const bike = getVehicleSpec('apex_r1000');
+  return {
+    version: SAVE_VERSION,
+    bankedCash: 28000,
+    unbankedCash: 0,
+    totalEarned: 28000,
+    weekDay: 1,
+    weekNumber: 1,
+    qualifiersWon: 0,
+    grandWon: false,
+    speedPassXp: 0,
+    speedPassTier: 1,
+    claimedPassTiers: [],
+    selectedVehicleId: starter.id,
+    ownedVehicleIds: [starter.id, bike.id],
+    customizations: {
+      [starter.id]: createDefaultCustomization(starter),
+      [bike.id]: createDefaultCustomization(bike),
+    },
+    bestScores: {},
+    contracts: createDefaultContracts(),
+    hotPursuitRole: 'racer',
+    settings: {
+      graphics: 'auto',
+      speedUnit: 'mph',
+      masterVolume: 0.72,
+      sfxVolume: 0.85,
+      musicVolume: 0.42,
+      muted: false,
+      cameraMode: 'chaseNear',
+      cloakedTags: false,
+      timeOfDay: 'sunset',
+    },
+  };
+}
+
+export function heatMultiplier(heat: number): number {
+  return 1 + Math.max(0, Math.min(5, heat)) * 0.25;
+}
+
+export function bankSessionCash(save: SaveDataV1, bonus = 0): number {
+  const amount = Math.max(0, Math.round(save.unbankedCash + bonus));
+  save.bankedCash += amount;
+  save.totalEarned += amount;
+  save.unbankedCash = 0;
+  return amount;
+}
+
+export function forfeitSessionCash(save: SaveDataV1): number {
+  const lost = Math.round(save.unbankedCash);
+  save.unbankedCash = 0;
+  return lost;
+}
+
+export function addSpeedPassXp(save: SaveDataV1, xp: number): { newTier: number; leveledUp: boolean } {
+  const prevTier = save.speedPassTier;
+  save.speedPassXp += Math.max(0, Math.round(xp));
+  const newTier = Math.min(MAX_PASS_TIER, 1 + Math.floor(save.speedPassXp / XP_PER_PASS_TIER));
+  save.speedPassTier = newTier;
+  return { newTier, leveledUp: newTier > prevTier };
+}
+
+export function getSpeedPassReward(tier: number): { cash: number; label: string } {
+  const cash = 4000 + tier * 2000;
+  const label =
+    tier === 5
+      ? 'Neon Tag Pack'
+      : tier === 10
+        ? 'Drift Pro Tuning Kit'
+        : tier === 20
+          ? 'Blackout Wrap License'
+          : tier === 30
+            ? 'Grandmaster Payout'
+            : `Tier ${tier} Cash Bonus`;
+  return { cash, label };
+}
+
+export function claimSpeedPassTier(save: SaveDataV1, tier: number): number {
+  if (tier > save.speedPassTier || save.claimedPassTiers.includes(tier) || tier < 1 || tier > MAX_PASS_TIER) {
+    return 0;
+  }
+  const reward = getSpeedPassReward(tier);
+  save.claimedPassTiers.push(tier);
+  save.bankedCash += reward.cash;
+  save.totalEarned += reward.cash;
+  return reward.cash;
+}
+
+export function advanceCalendarDay(save: SaveDataV1, wonQualifier = false): void {
+  if (wonQualifier) {
+    if (save.weekNumber >= 4) {
+      save.grandWon = true;
+    } else {
+      save.qualifiersWon++;
+      save.weekNumber++;
+      save.weekDay = 1;
+      return;
+    }
+  }
+  if (save.weekDay < 7) save.weekDay++;
+}
+
+export function incrementContract(
+  save: SaveDataV1,
+  metric: ContractDef['metric'],
+  amount = 1
+): void {
+  for (const c of save.contracts) {
+    if (c.metric === metric && !c.claimed) {
+      c.progress = Math.min(c.target, c.progress + amount);
+    }
+  }
+}
+
+export function claimContract(save: SaveDataV1, contractId: string): number {
+  const c = save.contracts.find((item) => item.id === contractId);
+  if (!c || c.claimed || c.progress < c.target) return 0;
+  c.claimed = true;
+  save.bankedCash += c.rewardCash;
+  save.totalEarned += c.rewardCash;
+  addSpeedPassXp(save, c.rewardXp);
+  return c.rewardCash;
+}
+
+export function ensureAllVehicleCustomizations(save: SaveDataV1): SaveDataV1 {
+  for (const v of VEHICLE_CATALOG) {
+    if (!save.customizations[v.id]) {
+      save.customizations[v.id] = createDefaultCustomization(v);
+    }
+  }
+  return save;
+}
+
+export function migrateSave(raw: unknown): SaveDataV1 {
+  const fallback = createDefaultSave();
+  if (!raw || typeof raw !== 'object') return fallback;
+  const obj = raw as Partial<SaveDataV1>;
+  const safeNum = (n: unknown, min: number, fb: number) =>
+    typeof n === 'number' && Number.isFinite(n) ? Math.max(min, n) : fb;
+  const owned = Array.isArray(obj.ownedVehicleIds)
+    ? obj.ownedVehicleIds.filter((id): id is string => typeof id === 'string' && VEHICLE_CATALOG.some((v) => v.id === id))
+    : fallback.ownedVehicleIds;
+  if (!owned.includes('solara_sc')) owned.unshift('solara_sc');
+  if (!owned.includes('apex_r1000')) owned.push('apex_r1000');
+
+  const merged: SaveDataV1 = {
+    ...fallback,
+    version: SAVE_VERSION,
+    bankedCash: safeNum(obj.bankedCash, 0, fallback.bankedCash),
+    unbankedCash: safeNum(obj.unbankedCash, 0, 0),
+    totalEarned: safeNum(obj.totalEarned, 0, fallback.totalEarned),
+    weekDay: Math.min(7, Math.max(1, Math.round(safeNum(obj.weekDay, 1, 1)))),
+    weekNumber: Math.min(4, Math.max(1, Math.round(safeNum(obj.weekNumber, 1, 1)))),
+    qualifiersWon: Math.max(0, Math.round(safeNum(obj.qualifiersWon, 0, 0))),
+    grandWon: Boolean(obj.grandWon),
+    speedPassXp: safeNum(obj.speedPassXp, 0, 0),
+    speedPassTier: Math.min(MAX_PASS_TIER, Math.max(1, Math.round(safeNum(obj.speedPassTier, 1, 1)))),
+    claimedPassTiers: Array.isArray(obj.claimedPassTiers) ? obj.claimedPassTiers.filter((x) => typeof x === 'number') : [],
+    selectedVehicleId:
+      typeof obj.selectedVehicleId === 'string' && owned.includes(obj.selectedVehicleId)
+        ? obj.selectedVehicleId
+        : owned[0],
+    ownedVehicleIds: owned,
+    customizations: obj.customizations && typeof obj.customizations === 'object' ? obj.customizations : fallback.customizations,
+    bestScores: obj.bestScores && typeof obj.bestScores === 'object' ? obj.bestScores : {},
+    contracts: Array.isArray(obj.contracts) && obj.contracts.length > 0 ? obj.contracts : fallback.contracts,
+    hotPursuitRole: obj.hotPursuitRole === 'cop' ? 'cop' : 'racer',
+    settings: {
+      ...fallback.settings,
+      ...(obj.settings && typeof obj.settings === 'object' ? obj.settings : {}),
+    },
+  };
+  return ensureAllVehicleCustomizations(merged);
+}

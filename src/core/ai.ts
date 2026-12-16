@@ -1,0 +1,629 @@
+import {
+  CopFsmState,
+  CopUnit,
+  CopUnitType,
+  HeatLevel,
+  InputState,
+  PursuitSystemState,
+  RacerAiState,
+  RoadblockDef,
+  SpikeStripHazard,
+  TrafficCar,
+  Vec2,
+  VehicleState,
+} from './types';
+import { createDefaultCustomization, computeEffectiveStats, getVehicleSpec } from './customize';
+import { createVehicleState, stepVehiclePhysics } from './physics';
+import { BayshoreWorld, resolveBuildingCollision } from './world';
+
+export function createEmptyInput(): InputState {
+  return {
+    throttle: 0,
+    brake: 0,
+    steer: 0,
+    handbrake: false,
+    nitrous: false,
+    burstJustPressed: false,
+    shiftUpJustPressed: false,
+    shiftDownJustPressed: false,
+    resetJustPressed: false,
+    techJustPressed: { spikeStrip: false, emp: false, esf: false },
+  };
+}
+
+function normalizeAngle(a: number): number {
+  let r = a;
+  while (r > Math.PI) r -= Math.PI * 2;
+  while (r < -Math.PI) r += Math.PI * 2;
+  return r;
+}
+
+export function computeSteerToward(v: VehicleState, targetX: number, targetZ: number): { steer: number; angleDiff: number; dist: number } {
+  const dx = targetX - v.x;
+  const dz = targetZ - v.z;
+  const dist = Math.hypot(dx, dz);
+  // heading = 0 faces -Z, heading = +PI/2 faces -X
+  const desiredHeading = Math.atan2(-dx, -dz);
+  const diff = normalizeAngle(desiredHeading - v.heading);
+  // Positive steer turns right (negative heading delta)
+  const steer = Math.max(-1, Math.min(1, -diff * 1.9));
+  return { steer, angleDiff: diff, dist };
+}
+
+/**
+ * Probes forward, left, and right feelers against building AABBs so AI steers cleanly around corners
+ * instead of driving straight into skyscrapers. Returns steer bias in [-1, 1] and danger in [0, 1].
+ */
+function probeObstacleAvoidance(
+  v: VehicleState,
+  world: BayshoreWorld,
+  lookDist: number
+): { steerBias: number; danger: number } {
+  const angles = [0, -0.42, 0.42];
+  const radius = 2.9;
+  let hitC = false;
+  let hitL = false;
+  let hitR = false;
+
+  for (let i = 0; i < angles.length; i++) {
+    const a = v.heading + angles[i]; // +angle is left, -angle is right
+    const fx = -Math.sin(a);
+    const fz = -Math.cos(a);
+    for (let frac = 0.35; frac <= 1.01; frac += 0.32) {
+      const px = v.x + fx * lookDist * frac;
+      const pz = v.z + fz * lookDist * frac;
+      if (resolveBuildingCollision(world, px, pz, radius).collided) {
+        if (i === 0) hitC = true;
+        else if (i === 1) hitL = true; // right side in world (negative heading angle turns right)
+        else hitR = true; // left side in world
+        break;
+      }
+    }
+  }
+
+  // Remember: steer > 0 turns RIGHT (decreases heading), steer < 0 turns LEFT (increases heading)
+  if (!hitC && !hitL && !hitR) return { steerBias: 0, danger: 0 };
+  if (hitC && hitL && !hitR) return { steerBias: -0.9, danger: 0.9 };
+  if (hitC && hitR && !hitL) return { steerBias: 0.9, danger: 0.9 };
+  if (hitL && !hitR) return { steerBias: -0.65, danger: 0.55 };
+  if (hitR && !hitL) return { steerBias: 0.65, danger: 0.55 };
+  if (hitC) return { steerBias: 0.85, danger: 1.0 };
+  return { steerBias: 0, danger: 0.3 };
+}
+
+export function stepRacerAi(
+  racer: RacerAiState,
+  waypoints: Vec2[],
+  isLoop: boolean,
+  player: VehicleState,
+  world: BayshoreWorld,
+  dt: number
+): void {
+  if (waypoints.length === 0) return;
+
+  const spec = getVehicleSpec(racer.vehicle.specId);
+  const cust = createDefaultCustomization(spec);
+  const stats = computeEffectiveStats(spec, cust);
+
+  // Smoothly brake to a stop after crossing finish line
+  if (racer.finished) {
+    const inp = createEmptyInput();
+    inp.brake = Math.abs(racer.vehicle.speed) > 4 ? 0.65 : 0;
+    stepVehiclePhysics(racer.vehicle, spec, stats, inp, world, dt, false, false);
+    return;
+  }
+
+  const wpIdx = racer.targetWaypoint % waypoints.length;
+  const wp = waypoints[wpIdx];
+  const prevIdx = (wpIdx - 1 + waypoints.length) % waypoints.length;
+  const prevWp = waypoints[prevIdx];
+  const nextIdx = isLoop ? (wpIdx + 1) % waypoints.length : Math.min(waypoints.length - 1, wpIdx + 1);
+  const nextWp = waypoints[nextIdx];
+  const distToWp = Math.hypot(wp.x - racer.vehicle.x, wp.z - racer.vehicle.z);
+
+  // Gate-crossing check so fast cars never miss a waypoint or loop back for it
+  const segX = wp.x - prevWp.x;
+  const segZ = wp.z - prevWp.z;
+  const segLen = Math.max(1, Math.hypot(segX, segZ));
+  const passedGate =
+    distToWp < 42 &&
+    ((racer.vehicle.x - wp.x) * (segX / segLen) + (racer.vehicle.z - wp.z) * (segZ / segLen)) > -6;
+
+  if (distToWp < 32 || passedGate) {
+    if (!isLoop && racer.targetWaypoint >= waypoints.length - 1) {
+      racer.finished = true;
+      racer.progress = (racer.lap + 1) * waypoints.length;
+      return;
+    }
+    racer.targetWaypoint++;
+    if (racer.targetWaypoint >= waypoints.length) {
+      if (isLoop) {
+        racer.targetWaypoint = 0;
+        racer.lap++;
+      } else {
+        racer.targetWaypoint = waypoints.length - 1;
+      }
+    }
+  }
+
+  // Handle active stuck-reverse recovery cleanly
+  if ((racer.unstuckTimer ?? 0) > 0) {
+    racer.unstuckTimer = Math.max(0, (racer.unstuckTimer ?? 0) - dt);
+    const inp = createEmptyInput();
+    inp.brake = 1.0;
+    inp.steer = racer.unstuckSteer ?? 0.6;
+    stepVehiclePhysics(racer.vehicle, spec, stats, inp, world, dt, false, false);
+    return;
+  }
+
+  // Detect being wedged against a corner or another vehicle
+  const absSpeed = Math.abs(racer.vehicle.speed);
+  if (absSpeed < 3.0 && distToWp > 22) {
+    racer.stuckTimer = (racer.stuckTimer ?? 0) + dt;
+    if (racer.stuckTimer > 1.05) {
+      const { steer } = computeSteerToward(racer.vehicle, wp.x, wp.z);
+      racer.unstuckTimer = 0.72;
+      racer.unstuckSteer = steer >= 0 ? -0.85 : 0.85;
+      racer.stuckTimer = 0;
+      return;
+    }
+  } else {
+    racer.stuckTimer = Math.max(0, (racer.stuckTimer ?? 0) - dt * 2);
+  }
+
+  const activeWp = waypoints[racer.targetWaypoint % waypoints.length];
+  const activeNext = waypoints[
+    isLoop ? (racer.targetWaypoint + 1) % waypoints.length : Math.min(waypoints.length - 1, racer.targetWaypoint + 1)
+  ];
+  const activeDist = Math.hypot(activeWp.x - racer.vehicle.x, activeWp.z - racer.vehicle.z);
+
+  // Stay strictly on the current road centerline! Minimal corner-entry anticipation only when close.
+  const laneSpread = racer.isTandemPace ? 0 : ((parseInt(racer.id.replace(/\D/g, ''), 10) || 0) % 3 - 1) * 3.2;
+  const rdx = activeWp.x - racer.vehicle.x;
+  const rdz = activeWp.z - racer.vehicle.z;
+  const rLen = Math.max(1, Math.hypot(rdx, rdz));
+  const perpX = -rdz / rLen;
+  const perpZ = rdx / rLen;
+
+  const blend = activeDist < 24 && (isLoop || racer.targetWaypoint < waypoints.length - 1) ? 0.16 : 0.0;
+  const lookX = activeWp.x + (activeNext.x - activeWp.x) * blend + perpX * laneSpread;
+  const lookZ = activeWp.z + (activeNext.z - activeWp.z) * blend + perpZ * laneSpread;
+  const { steer: baseSteer, angleDiff } = computeSteerToward(racer.vehicle, lookX, lookZ);
+
+  // Look ahead at the upcoming corner angle between current leg and next leg to brake BEFORE turning!
+  const inDirX = (activeWp.x - racer.vehicle.x) / rLen;
+  const inDirZ = (activeWp.z - racer.vehicle.z) / rLen;
+  const outDx = activeNext.x - activeWp.x;
+  const outDz = activeNext.z - activeWp.z;
+  const outLen = Math.max(1, Math.hypot(outDx, outDz));
+  const cornerDot = inDirX * (outDx / outLen) + inDirZ * (outDz / outLen);
+  const upcomingSharpness = activeWp !== activeNext ? Math.max(0, 1 - cornerDot) : 0; // 0 = straight, 1 = 90deg, 2 = U-turn
+
+  // Dynamic obstacle avoidance feelers
+  const avoid = probeObstacleAvoidance(racer.vehicle, world, Math.max(16, Math.min(34, absSpeed * 0.72)));
+  const combinedSteer = Math.max(-1, Math.min(1, baseSteer * (1 - avoid.danger * 0.45) + avoid.steerBias * 0.75));
+
+  const absAngle = Math.abs(angleDiff);
+
+  // Fair competitive speed target with gentle rubberbanding so races feel alive & neck-and-neck
+  const distToPlayer = Math.hypot(player.x - racer.vehicle.x, player.z - racer.vehicle.z);
+  const aheadOfPlayer = racer.progress > (player.distanceTraveled * 0.001);
+  let targetSpeed = stats.topSpeedMps * Math.max(0.7, Math.min(0.95, racer.aggression * 0.88));
+  if (distToPlayer > 160 && !aheadOfPlayer) targetSpeed *= 1.08;
+  if (absAngle > 0.35) targetSpeed = Math.min(targetSpeed, 28 + (1 - Math.min(1, absAngle)) * 18);
+  if (absAngle > 0.85) targetSpeed = Math.min(targetSpeed, 20);
+  // Pre-brake when approaching a sharp 90° intersection
+  if (upcomingSharpness > 0.65 && activeDist < 78) {
+    const cornerSpeed = upcomingSharpness > 1.2 ? 19 : 25;
+    targetSpeed = Math.min(targetSpeed, cornerSpeed + Math.max(0, activeDist - 22) * 0.34);
+  }
+  if (avoid.danger > 0.65) targetSpeed = Math.min(targetSpeed, 20);
+
+  const input = createEmptyInput();
+  input.steer = combinedSteer;
+
+  if (racer.vehicle.speed > targetSpeed + 4) {
+    input.throttle = 0;
+    input.brake = Math.min(1, (racer.vehicle.speed - targetSpeed) * 0.08);
+  } else if (racer.vehicle.speed > targetSpeed) {
+    input.throttle = 0.25;
+    input.brake = 0;
+  } else {
+    input.throttle = absAngle > 1.2 ? 0.45 : Math.min(1, 0.75 + (targetSpeed - racer.vehicle.speed) * 0.04);
+    input.brake = 0;
+  }
+
+  // Only drift when intentionally on Tandem Drift Pro pace run
+  input.handbrake = Boolean(racer.isTandemPace) && absAngle > 0.55 && absSpeed > 16 && absSpeed < 36;
+  // Never fire nitrous straight into an upcoming sharp turn!
+  input.nitrous =
+    absAngle < 0.16 &&
+    (upcomingSharpness < 0.4 || activeDist > 120) &&
+    avoid.danger < 0.2 &&
+    racer.vehicle.nitrous.standard > 45 &&
+    distToPlayer > 75;
+
+  stepVehiclePhysics(racer.vehicle, spec, stats, input, world, dt, Boolean(racer.isTandemPace), false);
+  racer.progress = racer.lap * waypoints.length + racer.targetWaypoint - activeDist * 0.001;
+}
+
+export function spawnTrafficCars(world: BayshoreWorld, count = 26): TrafficCar[] {
+  const colors = ['#64748b', '#94a3b8', '#475569', '#dc2626', '#2563eb', '#e2e8f0', '#ca8a04', '#0f766e'];
+  const cars: TrafficCar[] = [];
+  for (let i = 0; i < count; i++) {
+    const segIdx = i % world.roads.length;
+    const seg = world.roads[segIdx];
+    const t = ((i * 37) % 100) / 100;
+    const dx = seg.x2 - seg.x1;
+    const dz = seg.z2 - seg.z1;
+    const len = Math.max(1, Math.hypot(dx, dz));
+    const nx = dx / len;
+    const nz = dz / len;
+    const dir: 1 | -1 = i % 2 === 0 ? 1 : -1;
+    const laneOffset = 5.4 * dir;
+    const x = seg.x1 + dx * t + nz * laneOffset;
+    const z = seg.z1 + dz * t - nx * laneOffset;
+    const heading = Math.atan2(-nx * dir, -nz * dir);
+    cars.push({
+      id: `traffic_${i}`,
+      x,
+      z,
+      y: seg.y1 + (seg.y2 - seg.y1) * t,
+      heading,
+      speed: 14 + (i % 5) * 2.5,
+      targetSpeed: 16 + (i % 4) * 2.5,
+      segmentIndex: segIdx,
+      laneOffset,
+      direction: dir,
+      color: colors[i % colors.length],
+      length: 4.3,
+      width: 1.9,
+      height: 1.45,
+      nearMissCooldown: 0,
+    });
+  }
+  return cars;
+}
+
+export function stepTrafficCars(traffic: TrafficCar[], world: BayshoreWorld, dt: number): void {
+  for (const car of traffic) {
+    if (car.nearMissCooldown > 0) car.nearMissCooldown = Math.max(0, car.nearMissCooldown - dt);
+    const seg = world.roads[car.segmentIndex % world.roads.length];
+    const dx = seg.x2 - seg.x1;
+    const dz = seg.z2 - seg.z1;
+    const len = Math.max(1, Math.hypot(dx, dz));
+    const nx = dx / len;
+    const nz = dz / len;
+
+    car.x += nx * car.direction * car.speed * dt;
+    car.z += nz * car.direction * car.speed * dt;
+    car.heading = Math.atan2(-nx * car.direction, -nz * car.direction);
+
+    const proj = (car.x - seg.x1) * nx + (car.z - seg.z1) * nz;
+    if (proj > len - 12 || proj < 12) {
+      car.direction = car.direction === 1 ? -1 : 1;
+      const clampedProj = Math.max(14, Math.min(len - 14, proj));
+      const newLane = 5.4 * car.direction;
+      car.x = seg.x1 + nx * clampedProj + nz * newLane;
+      car.z = seg.z1 + nz * clampedProj - nx * newLane;
+      car.laneOffset = newLane;
+    }
+    const t = Math.max(0, Math.min(1, proj / len));
+    car.y = seg.y1 + (seg.y2 - seg.y1) * t;
+  }
+}
+
+export function createInitialPursuitState(): PursuitSystemState {
+  return {
+    heat: 0,
+    heatScore: 0,
+    fsm: 'patrol',
+    alertTimer: 0,
+    cooldownTimer: 0,
+    cooldownDuration: 18,
+    bustTimer: 0,
+    spotterActive: false,
+    chopperBeamOnPlayer: false,
+    escapeBonus: 0,
+    gasStationUsedThisCooldown: [],
+    takedowns: 0,
+    lastPursuitEvent: '',
+  };
+}
+
+export function heatFromScore(score: number): HeatLevel {
+  if (score >= 420) return 5;
+  if (score >= 300) return 4;
+  if (score >= 190) return 3;
+  if (score >= 95) return 2;
+  if (score >= 30) return 1;
+  return 0;
+}
+
+export function addHeat(state: PursuitSystemState, delta: number): void {
+  state.heatScore = Math.max(0, Math.min(500, state.heatScore + delta));
+  const nextHeat = heatFromScore(state.heatScore);
+  if (nextHeat > state.heat) state.heat = nextHeat;
+}
+
+export function getDesiredCopMix(heat: HeatLevel): CopUnitType[] {
+  switch (heat) {
+    case 0:
+      return ['cruiser'];
+    case 1:
+      return ['cruiser', 'cruiser'];
+    case 2:
+      return ['cruiser', 'interceptor', 'interceptor'];
+    case 3:
+      return ['interceptor', 'rhino', 'rhino'];
+    case 4:
+      return ['interceptor', 'rhino', 'undercover', 'interceptor'];
+    case 5:
+      return ['undercover', 'undercover', 'rhino', 'interceptor', 'undercover'];
+  }
+}
+
+export function spawnCopUnit(id: string, type: CopUnitType, x: number, z: number, heading = 0): CopUnit {
+  const specId = type === 'rhino' ? 'vanguard_p7' : type === 'undercover' ? 'corteza_v10' : type === 'interceptor' ? 'vanguard_p7' : 'solara_sc';
+  const spec = getVehicleSpec(specId);
+  const maxHp = type === 'rhino' ? 210 : type === 'undercover' ? 140 : type === 'interceptor' ? 125 : 95;
+  const v = createVehicleState(id, spec, x, z, heading, 0);
+  v.maxHp = maxHp;
+  v.hp = maxHp;
+  return {
+    id,
+    type,
+    vehicle: v,
+    fsm: 'patrol',
+    visionRange: type === 'undercover' ? 135 : type === 'interceptor' ? 120 : 100,
+    visionHalfAngle: 0.72,
+    seesPlayer: false,
+    ramChargeTimer: 0,
+    ramTelegraphTimer: 0,
+    spikeCooldown: 8,
+    empCooldown: 11,
+    esfCooldown: 12,
+    spotlightX: x,
+    spotlightZ: z,
+    spotlightRadius: 22,
+    disabledTimer: 0,
+  };
+}
+
+export interface PursuitStepOutput {
+  fsmChanged: CopFsmState | null;
+  evadedBonus: number;
+  busted: boolean;
+  spawnedRoadblock: RoadblockDef | null;
+  deployedSpike: SpikeStripHazard | null;
+}
+
+export function stepPursuitSystem(
+  pursuit: PursuitSystemState,
+  cops: CopUnit[],
+  player: VehicleState,
+  world: BayshoreWorld,
+  spikeHazards: SpikeStripHazard[],
+  roadblocks: RoadblockDef[],
+  dt: number,
+  seq: number,
+  forcePursuit = false
+): PursuitStepOutput {
+  let fsmChanged: CopFsmState | null = null;
+  let evadedBonus = 0;
+  let busted = false;
+  let spawnedRoadblock: RoadblockDef | null = null;
+  let deployedSpike: SpikeStripHazard | null = null;
+
+  const prevFsm = pursuit.fsm;
+
+  // Update active roadblocks TTL
+  for (let i = roadblocks.length - 1; i >= 0; i--) {
+    roadblocks[i].ttl -= dt;
+    if (roadblocks[i].ttl <= 0) roadblocks.splice(i, 1);
+  }
+
+  // Heat 5 Chopper spotlight tracking (blocked when player is under overpass/cover!)
+  pursuit.spotterActive = pursuit.heat >= 5 && (pursuit.fsm === 'pursuit' || pursuit.fsm === 'cooldown');
+  pursuit.chopperBeamOnPlayer = false;
+  if (pursuit.spotterActive && !player.underCover) {
+    // Chopper sweeps slowly and keeps lock if player stays exposed in open road at moderate speed
+    const chopperDist = Math.abs(player.speed) > 76 ? 35 : 8;
+    if (chopperDist < 24) {
+      pursuit.chopperBeamOnPlayer = true;
+    }
+  }
+
+  let anySeesPlayer = pursuit.chopperBeamOnPlayer;
+  let nearestCopDist = Infinity;
+
+  // Step each cop AI unit
+  for (const cop of cops) {
+    if (cop.disabledTimer > 0) {
+      cop.disabledTimer = Math.max(0, cop.disabledTimer - dt);
+      continue;
+    }
+    if (cop.vehicle.hp <= 0) {
+      cop.disabledTimer = 18;
+      pursuit.takedowns++;
+      continue;
+    }
+
+    const dx = player.x - cop.vehicle.x;
+    const dz = player.z - cop.vehicle.z;
+    const dist = Math.hypot(dx, dz);
+    nearestCopDist = Math.min(nearestCopDist, dist);
+
+    // Line-of-sight cone check (shorter if player is parked low/hidden)
+    const fx = -Math.sin(cop.vehicle.heading);
+    const fz = -Math.cos(cop.vehicle.heading);
+    const dot = dist > 0.1 ? (dx / dist) * fx + (dz / dist) * fz : 1;
+    const sees =
+      dist < 32 ||
+      (dist < cop.visionRange && dot > Math.cos(cop.visionHalfAngle)) ||
+      (pursuit.fsm === 'pursuit' && dist < 115);
+
+    cop.seesPlayer = sees;
+    if (sees) anySeesPlayer = true;
+
+    const input = createEmptyInput();
+    const spec = getVehicleSpec(cop.vehicle.specId);
+    const cust = createDefaultCustomization(spec);
+    const stats = computeEffectiveStats(spec, cust);
+
+    // Boost cop stats by unit class
+    const speedFactor =
+      cop.type === 'undercover' ? 1.1 : cop.type === 'interceptor' ? 1.0 : cop.type === 'rhino' ? 0.94 : 0.88;
+    stats.topSpeedMps *= speedFactor;
+
+    if (pursuit.fsm === 'pursuit' || forcePursuit) {
+      // Distinct behavior per Heat archetype!
+      let targetX = player.x + player.vx * 0.45;
+      let targetZ = player.z + player.vz * 0.45;
+
+      if (cop.type === 'interceptor' || cop.type === 'undercover') {
+        // Flanking arc to box in the player
+        const side = parseInt(cop.id.replace(/\D/g, ''), 10) % 2 === 0 ? 1 : -1;
+        targetX += Math.cos(player.heading) * side * 9;
+        targetZ -= Math.sin(player.heading) * side * 9;
+      } else if (cop.type === 'rhino') {
+        // Telegraphed heavy ram charge!
+        if (cop.ramTelegraphTimer > 0) {
+          cop.ramTelegraphTimer = Math.max(0, cop.ramTelegraphTimer - dt);
+          if (cop.ramTelegraphTimer === 0) cop.ramChargeTimer = 1.6;
+        } else if (cop.ramChargeTimer > 0) {
+          cop.ramChargeTimer = Math.max(0, cop.ramChargeTimer - dt);
+          stats.accel *= 1.45;
+          stats.topSpeedMps *= 1.2;
+        } else if (dist < 48 && dist > 12 && dot > 0.72) {
+          cop.ramTelegraphTimer = 0.65;
+        }
+      }
+
+      const { steer: baseSteer, angleDiff } = computeSteerToward(cop.vehicle, targetX, targetZ);
+      const avoid = probeObstacleAvoidance(cop.vehicle, world, Math.max(16, Math.min(30, Math.abs(cop.vehicle.speed) * 0.65)));
+      input.steer = Math.max(-1, Math.min(1, baseSteer * (1 - avoid.danger * 0.45) + avoid.steerBias * 0.78));
+      input.throttle = Math.abs(angleDiff) > 1.3 ? 0.4 : avoid.danger > 0.6 ? 0.55 : 1.0;
+      input.brake = Math.abs(angleDiff) > 1.5 && cop.vehicle.speed > 20 ? 0.6 : 0;
+      input.nitrous = dist > 55 && Math.abs(angleDiff) < 0.25 && avoid.danger < 0.2;
+
+      // Heat 4+ Spike Strip deployment ahead of player
+      cop.spikeCooldown = Math.max(0, cop.spikeCooldown - dt);
+      if (pursuit.heat >= 4 && !deployedSpike && cop.spikeCooldown <= 0 && dist < 38 && dist > 14 && dot < 0.2) {
+        cop.spikeCooldown = 18;
+        const hazard: SpikeStripHazard = {
+          id: `cop_spike_${seq}`,
+          x: cop.vehicle.x + Math.sin(cop.vehicle.heading) * 4.5,
+          z: cop.vehicle.z + Math.cos(cop.vehicle.heading) * 4.5,
+          heading: cop.vehicle.heading,
+          width: 9.0,
+          ownerId: cop.id,
+          ttl: 16,
+          triggeredIds: [cop.id],
+        };
+        spikeHazards.push(hazard);
+        deployedSpike = hazard;
+      }
+    } else {
+      // Gentle patrol orbit around downtown avenue
+      const t = (Date.now() * 0.00018 + parseInt(cop.id.replace(/\D/g, ''), 10) * 1.1) % (Math.PI * 2);
+      const px = Math.cos(t) * 420;
+      const pz = Math.sin(t) * 420;
+      const { steer } = computeSteerToward(cop.vehicle, px, pz);
+      input.steer = steer;
+      input.throttle = cop.vehicle.speed < 18 ? 0.55 : 0.2;
+    }
+
+    // Reposition wayward cops smoothly when far behind during active pursuit
+    if (pursuit.fsm === 'pursuit' && dist > 380) {
+      const ang = player.heading + Math.PI + (Math.random() - 0.5) * 0.5;
+      cop.vehicle.x = player.x - Math.sin(ang) * 165;
+      cop.vehicle.z = player.z - Math.cos(ang) * 165;
+      cop.vehicle.heading = player.heading;
+      cop.vehicle.vx = player.vx * 0.7;
+      cop.vehicle.vz = player.vz * 0.7;
+    }
+
+    stepVehiclePhysics(cop.vehicle, spec, stats, input, world, dt, false, false);
+  }
+
+  // Heat 4+ Roadblock spawner
+  if (pursuit.heat >= 4 && pursuit.fsm === 'pursuit' && roadblocks.length < 2 && Math.random() < dt * 0.06) {
+    const rbX = player.x - Math.sin(player.heading) * 170;
+    const rbZ = player.z - Math.cos(player.heading) * 170;
+    const rb: RoadblockDef = {
+      id: `rb_${seq}`,
+      x: rbX,
+      z: rbZ,
+      heading: player.heading,
+      gapOffset: (Math.random() > 0.5 ? 1 : -1) * 5.2,
+      ttl: 28,
+    };
+    roadblocks.push(rb);
+    spawnedRoadblock = rb;
+  }
+
+  // Pursuit FSM transitions
+  if (forcePursuit || (pursuit.heat >= 1 && anySeesPlayer)) {
+    if (pursuit.fsm === 'patrol' || pursuit.fsm === 'evaded' || pursuit.fsm === 'cooldown') {
+      pursuit.fsm = 'pursuit';
+      pursuit.cooldownTimer = 0;
+      pursuit.bustTimer = 0;
+      pursuit.gasStationUsedThisCooldown = [];
+    } else if (pursuit.fsm === 'alert') {
+      pursuit.alertTimer -= dt;
+      if (pursuit.alertTimer <= 0) pursuit.fsm = 'pursuit';
+    }
+  } else if (pursuit.fsm === 'pursuit') {
+    if (!anySeesPlayer && nearestCopDist > 95) {
+      pursuit.fsm = 'cooldown';
+      pursuit.cooldownDuration = 12 + pursuit.heat * 4;
+      pursuit.cooldownTimer = 0;
+    }
+  } else if (pursuit.fsm === 'cooldown') {
+    if (anySeesPlayer) {
+      pursuit.fsm = 'pursuit';
+      pursuit.cooldownTimer = 0;
+    } else {
+      const bonusRate = player.underCover ? 2.2 : 1.0;
+      pursuit.cooldownTimer += dt * bonusRate;
+      if (pursuit.cooldownTimer >= pursuit.cooldownDuration) {
+        pursuit.fsm = 'evaded';
+        evadedBonus = 3000 + pursuit.heat * 3500;
+        pursuit.escapeBonus = evadedBonus;
+        pursuit.heat = 0;
+        pursuit.heatScore = 0;
+        pursuit.cooldownTimer = 0;
+        pursuit.bustTimer = 0;
+      }
+    }
+  } else if (pursuit.fsm === 'evaded' && !forcePursuit) {
+    pursuit.fsm = 'patrol';
+  }
+
+  // Bust check: 0 HP OR pinned at low speed near cops for 4 seconds
+  if (pursuit.fsm === 'pursuit') {
+    if (player.hp <= 0) {
+      pursuit.fsm = 'busted';
+      busted = true;
+    } else if (nearestCopDist < 12.5 && Math.abs(player.speed) < 5.2) {
+      pursuit.bustTimer += dt;
+      if (pursuit.bustTimer >= 4.0) {
+        pursuit.fsm = 'busted';
+        busted = true;
+      }
+    } else {
+      pursuit.bustTimer = Math.max(0, pursuit.bustTimer - dt * 1.5);
+    }
+  }
+
+  if (pursuit.fsm !== prevFsm) fsmChanged = pursuit.fsm;
+
+  return {
+    fsmChanged,
+    evadedBonus,
+    busted,
+    spawnedRoadblock,
+    deployedSpike,
+  };
+}

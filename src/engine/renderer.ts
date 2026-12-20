@@ -1,0 +1,679 @@
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { CameraMode, GraphicsQuality, TimeOfDay } from '../core/types';
+import {
+  GARAGE_CAMERA_FOV,
+  GarageVehicleFootprint,
+  computeGarageCameraPose,
+} from '../core/garageCamera';
+import { createSkyEnvironmentMap } from './proceduralTextures';
+
+export function detectSoftwareWebGL(): boolean {
+  try {
+    const gl = document.createElement('canvas').getContext('webgl2');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param));
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return true;
+  }
+}
+
+interface SkyPalette {
+  zenith: string;
+  mid: string;
+  horizon: string;
+  fog: string;
+  fogDensity: number;
+  sunDir: THREE.Vector3;
+  sunColor: string;
+  sunIntensity: number;
+  cloudTint: string;
+  cloudLit: string;
+  starIntensity: number;
+  hemiSky: string;
+  hemiGround: string;
+  hemiInt: number;
+  keyColor: string;
+  keyInt: number;
+  keyPos: THREE.Vector3;
+  fillColor: string;
+  fillInt: number;
+  rimColor: string;
+  rimInt: number;
+  exposure: number;
+  bloomStrength: number;
+}
+
+function getSkyPalette(tod: TimeOfDay): SkyPalette {
+  switch (tod) {
+    case 'day':
+      return {
+        zenith: '#1a4c96',
+        mid: '#5a9be0',
+        horizon: '#dce8f5',
+        fog: '#bfd3e8',
+        fogDensity: 0.00058,
+        sunDir: new THREE.Vector3(0.45, 0.52, -0.72).normalize(),
+        sunColor: '#fff6e0',
+        sunIntensity: 1.0,
+        cloudTint: '#b9cde2',
+        cloudLit: '#ffffff',
+        starIntensity: 0.0,
+        hemiSky: '#cfe4ff',
+        hemiGround: '#323740',
+        hemiInt: 1.15,
+        keyColor: '#fff2d8',
+        keyInt: 2.8,
+        keyPos: new THREE.Vector3(140, 210, -180),
+        fillColor: '#90b8e8',
+        fillInt: 0.55,
+        rimColor: '#e2ecff',
+        rimInt: 0.35,
+        exposure: 1.0,
+        bloomStrength: 0.22,
+      };
+    case 'night':
+      return {
+        zenith: '#03060f',
+        mid: '#0b1428',
+        horizon: '#282342',
+        fog: '#151828',
+        fogDensity: 0.00092,
+        sunDir: new THREE.Vector3(0.35, 0.42, -0.84).normalize(),
+        sunColor: '#cfe4ff',
+        sunIntensity: 0.85,
+        cloudTint: '#111827',
+        cloudLit: '#4b5578',
+        starIntensity: 1.0,
+        hemiSky: '#3b5180',
+        hemiGround: '#0e1118',
+        hemiInt: 0.65,
+        keyColor: '#bcd6ff',
+        keyInt: 1.35,
+        keyPos: new THREE.Vector3(110, 170, -190),
+        fillColor: '#ff9b62',
+        fillInt: 0.38,
+        rimColor: '#7ca8db',
+        rimInt: 0.42,
+        exposure: 1.16,
+        bloomStrength: 0.52,
+      };
+    case 'blackout':
+      return {
+        zenith: '#040207',
+        mid: '#150a18',
+        horizon: '#551832',
+        fog: '#1d0d1a',
+        fogDensity: 0.00125,
+        sunDir: new THREE.Vector3(-0.32, 0.14, -0.94).normalize(),
+        sunColor: '#ff5270',
+        sunIntensity: 0.9,
+        cloudTint: '#140812',
+        cloudLit: '#992248',
+        starIntensity: 0.55,
+        hemiSky: '#6e2845',
+        hemiGround: '#0c080c',
+        hemiInt: 0.55,
+        keyColor: '#ffa6b4',
+        keyInt: 1.15,
+        keyPos: new THREE.Vector3(-120, 80, -210),
+        fillColor: '#4e6fa8',
+        fillInt: 0.32,
+        rimColor: '#ff4268',
+        rimInt: 0.48,
+        exposure: 1.18,
+        bloomStrength: 0.62,
+      };
+    case 'sunset':
+    default:
+      return {
+        zenith: '#111b3a',
+        mid: '#4a3560',
+        horizon: '#e87846',
+        fog: '#4e3548',
+        fogDensity: 0.0009,
+        sunDir: new THREE.Vector3(0.32, 0.135, -0.94).normalize(),
+        sunColor: '#ffd499',
+        sunIntensity: 1.18,
+        cloudTint: '#362742',
+        cloudLit: '#ffaa6b',
+        starIntensity: 0.08,
+        hemiSky: '#9880b8',
+        hemiGround: '#1a1c26',
+        hemiInt: 0.88,
+        keyColor: '#ffc288',
+        keyInt: 1.95,
+        keyPos: new THREE.Vector3(120, 74, -240),
+        fillColor: '#6d8ac4',
+        fillInt: 0.52,
+        rimColor: '#a6c4e8',
+        rimInt: 0.36,
+        exposure: 1.02,
+        bloomStrength: 0.38,
+      };
+  }
+}
+
+export class StreetlineRenderer {
+  public readonly renderer: THREE.WebGLRenderer;
+  public readonly scene: THREE.Scene;
+  public readonly camera: THREE.PerspectiveCamera;
+  public readonly isSoftwareGl: boolean;
+  public readonly keyLight: THREE.DirectionalLight;
+  public readonly fillLight: THREE.DirectionalLight;
+  public readonly hemiLight: THREE.HemisphereLight;
+  public readonly rimLight: THREE.DirectionalLight;
+  public readonly maxAnisotropy: number;
+  public currentTimeOfDay: TimeOfDay = 'sunset';
+
+  private readonly skyMesh: THREE.Mesh;
+  private readonly skyMat: THREE.ShaderMaterial;
+  private composer: EffectComposer | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
+  private envTexture: THREE.Texture | null = null;
+  private elapsedTime = 0;
+
+  // Initial hero framing: low rear-quarter/side view looking north down the glowing sunset boulevard canyon
+  private readonly camPos = new THREE.Vector3(5.6, 1.55, 48.2);
+  private readonly camLook = new THREE.Vector3(-1.3, 1.15, 36.0);
+  private snapNextCamera = true;
+  private readonly targetPos = new THREE.Vector3();
+  private readonly targetLook = new THREE.Vector3();
+  private shakeTrauma = 0;
+  private garageOrbitAngle = 2.42;
+  private titleOrbitAngle = 0;
+  private contextLost = false;
+  private onContextChange?: (lost: boolean) => void;
+
+  constructor(container: HTMLElement, quality: GraphicsQuality, onContextChange?: (lost: boolean) => void) {
+    this.isSoftwareGl = detectSoftwareWebGL();
+    this.onContextChange = onContextChange;
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && quality !== 'low';
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.applyQuality(quality);
+
+    this.maxAnisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+
+    this.renderer.domElement.style.width = '100%';
+    this.renderer.domElement.style.height = '100%';
+    this.renderer.domElement.style.display = 'block';
+    this.renderer.domElement.setAttribute('data-testid', 'game-canvas');
+    container.innerHTML = '';
+    container.appendChild(this.renderer.domElement);
+
+    this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.handleContextRestored);
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color('#2a1f36');
+    this.scene.fog = new THREE.FogExp2('#5e3c4c', 0.00072);
+
+    const w = Math.max(1, container.clientWidth);
+    const h = Math.max(1, container.clientHeight);
+    this.camera = new THREE.PerspectiveCamera(56, w / h, 0.25, 2800);
+    this.camera.position.copy(this.camPos);
+
+    // Atmospheric photorealistic procedural sky dome with Rayleigh gradient, sun/moon glow, fBM clouds & stars
+    this.skyMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+      uniforms: {
+        uZenith: { value: new THREE.Color('#111b3a') },
+        uMid: { value: new THREE.Color('#4a3560') },
+        uHorizon: { value: new THREE.Color('#e87846') },
+        uSunDir: { value: new THREE.Vector3(0.32, 0.135, -0.94).normalize() },
+        uSunColor: { value: new THREE.Color('#ffd499') },
+        uSunIntensity: { value: 1.35 },
+        uCloudTint: { value: new THREE.Color('#362742') },
+        uCloudLit: { value: new THREE.Color('#ffaa6b') },
+        uStarIntensity: { value: 0.25 },
+        uTime: { value: 0 },
+      },
+      vertexShader: `
+        varying vec3 vWorldDir;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldDir = normalize(position);
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uZenith;
+        uniform vec3 uMid;
+        uniform vec3 uHorizon;
+        uniform vec3 uSunDir;
+        uniform vec3 uSunColor;
+        uniform float uSunIntensity;
+        uniform vec3 uCloudTint;
+        uniform vec3 uCloudLit;
+        uniform float uStarIntensity;
+        uniform float uTime;
+        varying vec3 vWorldDir;
+
+        float hash21(vec2 p) {
+          p = fract(p * vec2(123.34, 456.21));
+          p += dot(p, p + 45.32);
+          return fract(p.x * p.y);
+        }
+
+        float noise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          float a = hash21(i);
+          float b = hash21(i + vec2(1.0, 0.0));
+          float c = hash21(i + vec2(0.0, 1.0));
+          float d = hash21(i + vec2(1.0, 1.0));
+          return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+        }
+
+        float fbm(vec2 p) {
+          float v = 0.0;
+          float a = 0.5;
+          mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+          for (int i = 0; i < 4; i++) {
+            v += a * noise(p);
+            p = rot * p * 2.05;
+            a *= 0.5;
+          }
+          return v;
+        }
+
+        void main() {
+          vec3 dir = normalize(vWorldDir);
+          float h = clamp(dir.y, 0.0, 1.0);
+
+          // Multi-stop atmospheric scattering gradient
+          vec3 sky = mix(uHorizon, uMid, smoothstep(0.0, 0.24, h));
+          sky = mix(sky, uZenith, smoothstep(0.18, 0.82, h));
+
+          // Subtle warm horizon scattering glow towards sun/moon azimuth
+          float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
+          float horizonBand = exp(-h * 5.2);
+          sky += uSunColor * pow(sunDot, 4.0) * horizonBand * 0.68 * uSunIntensity;
+          sky += uSunColor * pow(sunDot, 22.0) * 0.45 * uSunIntensity;
+          // Crisp solar/lunar disc
+          float disc = smoothstep(0.9982, 0.9994, dot(dir, normalize(uSunDir)));
+          sky += uSunColor * disc * 3.8 * uSunIntensity;
+
+          // Layered drifting high-altitude clouds lit from underneath by horizon sun
+          if (dir.y > 0.02) {
+            vec2 cloudUv = dir.xz / (dir.y + 0.16) * 1.45;
+            cloudUv += vec2(uTime * 0.008, uTime * 0.003);
+            float c1 = fbm(cloudUv);
+            float c2 = fbm(cloudUv * 2.1 - vec2(uTime * 0.012, 0.0));
+            float cloudMask = smoothstep(0.46, 0.78, c1 * 0.72 + c2 * 0.28);
+            cloudMask *= smoothstep(0.02, 0.16, dir.y) * smoothstep(0.95, 0.42, dir.y);
+            float litFactor = 0.25 + 0.75 * pow(sunDot, 2.2) + (1.0 - smoothstep(0.04, 0.35, dir.y)) * 0.4;
+            vec3 cloudCol = mix(uCloudTint, uCloudLit, clamp(litFactor, 0.0, 1.0));
+            sky = mix(sky, cloudCol, cloudMask * 0.76);
+          }
+
+          // Round soft twinkling stars at dusk / night (no square pixel cells!)
+          if (uStarIntensity > 0.01 && dir.y > 0.08) {
+            vec2 grid = dir.xz / (dir.y + 0.35) * 95.0;
+            vec2 sp = floor(grid);
+            vec2 fp = fract(grid) - 0.5;
+            float st = hash21(sp);
+            if (st > 0.986) {
+              float d = length(fp);
+              float starPt = smoothstep(0.24, 0.02, d);
+              float tw = 0.65 + 0.35 * sin(uTime * 2.4 + st * 90.0);
+              sky += vec3(0.92, 0.95, 1.0) * starPt * tw * uStarIntensity * smoothstep(0.08, 0.36, dir.y);
+            }
+          }
+
+          // Below horizon softly melts into fogged horizon color
+          if (dir.y < 0.0) {
+            sky = mix(uHorizon * 0.72, uZenith * 0.25, smoothstep(0.0, -0.25, dir.y));
+          }
+
+          gl_FragColor = vec4(sky, 1.0);
+        }
+      `,
+    });
+    this.skyMesh = new THREE.Mesh(new THREE.SphereGeometry(2200, 32, 20), this.skyMat);
+    this.skyMesh.frustumCulled = false;
+    this.skyMesh.renderOrder = -10;
+    this.scene.add(this.skyMesh);
+
+    // Balanced cinematic 3-point lighting rig (NO blown-out neon cyan glare!)
+    this.hemiLight = new THREE.HemisphereLight('#9880b8', '#1a1c26', 0.85);
+    this.keyLight = new THREE.DirectionalLight('#ffbb7a', 2.65);
+    this.keyLight.position.set(120, 68, -260);
+    this.keyLight.castShadow = !this.isSoftwareGl;
+    this.keyLight.shadow.mapSize.set(2048, 2048);
+    this.keyLight.shadow.camera.near = 20;
+    this.keyLight.shadow.camera.far = 650;
+    const d = 110;
+    this.keyLight.shadow.camera.left = -d;
+    this.keyLight.shadow.camera.right = d;
+    this.keyLight.shadow.camera.top = d;
+    this.keyLight.shadow.camera.bottom = -d;
+    this.keyLight.shadow.bias = -0.0004;
+    this.keyLight.shadow.normalBias = 0.03;
+
+    this.fillLight = new THREE.DirectionalLight('#6d8ac4', 0.48);
+    this.fillLight.position.set(-140, 120, 140);
+
+    this.rimLight = new THREE.DirectionalLight('#a6c4e8', 0.32);
+    this.rimLight.position.set(-80, 55, -210);
+
+    this.scene.add(this.hemiLight, this.keyLight, this.keyLight.target, this.fillLight, this.rimLight);
+
+    // GPU Post-Processing Bloom + Filmic Color Grading & Subtle Lens Vignette
+    if (!this.isSoftwareGl) {
+      this.composer = new EffectComposer(this.renderer);
+      this.composer.addPass(new RenderPass(this.scene, this.camera));
+      this.bloomPass = new UnrealBloomPass(
+        new THREE.Vector2(Math.max(1, w), Math.max(1, h)),
+        0.38,
+        0.48,
+        0.84
+      );
+      this.composer.addPass(this.bloomPass);
+
+      const gradingShader = {
+        uniforms: {
+          tDiffuse: { value: null },
+        },
+        vertexShader: `
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform sampler2D tDiffuse;
+          varying vec2 vUv;
+          void main() {
+            vec4 tex = texture2D(tDiffuse, vUv);
+            vec3 col = tex.rgb;
+            // Subtle cinematic contrast S-curve + cool shadow / warm highlight split tone
+            float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+            vec3 shadowTint = vec3(0.95, 0.97, 1.06);
+            vec3 highlightTint = vec3(1.04, 1.01, 0.96);
+            col *= mix(shadowTint, highlightTint, smoothstep(0.08, 0.72, luma));
+            col = mix(col, col * col * (3.0 - 2.0 * col), 0.14);
+            // Very gentle optical edge vignette grounding focus on the road & hero car
+            vec2 d = (vUv - 0.5) * vec2(1.15, 1.0);
+            float vig = 1.0 - smoothstep(0.45, 0.96, length(d)) * 0.28;
+            gl_FragColor = vec4(col * vig, tex.a);
+          }
+        `,
+      };
+      this.composer.addPass(new ShaderPass(gradingShader));
+      this.composer.addPass(new OutputPass());
+    }
+
+    this.setTimeOfDay('sunset');
+  }
+
+  private handleContextLost = (e: Event): void => {
+    e.preventDefault();
+    this.contextLost = true;
+    this.onContextChange?.(true);
+  };
+
+  private handleContextRestored = (): void => {
+    this.contextLost = false;
+    this.onContextChange?.(false);
+  };
+
+  public isContextLost(): boolean {
+    return this.contextLost;
+  }
+
+  public applyQuality(quality: GraphicsQuality): void {
+    const base = window.devicePixelRatio || 1;
+    let dpr = 1;
+    if (!this.isSoftwareGl) {
+      if (quality === 'high') dpr = Math.min(2, base);
+      else if (quality === 'medium') dpr = Math.min(1.5, base);
+      else if (quality === 'low') dpr = 1;
+      else dpr = Math.min(1.75, base);
+    }
+    this.renderer.setPixelRatio(dpr);
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && quality !== 'low';
+  }
+
+  public resize(width: number, height: number): void {
+    const w = Math.max(1, width);
+    const h = Math.max(1, height);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h, false);
+    if (this.composer) {
+      this.composer.setSize(w, h);
+    }
+    if (this.bloomPass) {
+      this.bloomPass.resolution.set(w, h);
+    }
+  }
+
+  public setTimeOfDay(tod: TimeOfDay): void {
+    this.currentTimeOfDay = tod;
+    const p = getSkyPalette(tod);
+    const fog = this.scene.fog as THREE.FogExp2;
+    this.scene.background = new THREE.Color(p.fog);
+    fog.color.set(p.fog);
+    fog.density = p.fogDensity;
+
+    this.skyMat.uniforms.uZenith.value.set(p.zenith);
+    this.skyMat.uniforms.uMid.value.set(p.mid);
+    this.skyMat.uniforms.uHorizon.value.set(p.horizon);
+    this.skyMat.uniforms.uSunDir.value.copy(p.sunDir);
+    this.skyMat.uniforms.uSunColor.value.set(p.sunColor);
+    this.skyMat.uniforms.uSunIntensity.value = p.sunIntensity;
+    this.skyMat.uniforms.uCloudTint.value.set(p.cloudTint);
+    this.skyMat.uniforms.uCloudLit.value.set(p.cloudLit);
+    this.skyMat.uniforms.uStarIntensity.value = p.starIntensity;
+
+    this.hemiLight.color.set(p.hemiSky);
+    this.hemiLight.groundColor.set(p.hemiGround);
+    this.hemiLight.intensity = p.hemiInt;
+    this.keyLight.color.set(p.keyColor);
+    this.keyLight.intensity = p.keyInt;
+    this.keyLight.position.copy(p.keyPos);
+    this.fillLight.color.set(p.fillColor);
+    this.fillLight.intensity = p.fillInt;
+    this.rimLight.color.set(p.rimColor);
+    this.rimLight.intensity = p.rimInt;
+    this.renderer.toneMappingExposure = p.exposure;
+    if (this.bloomPass) {
+      this.bloomPass.strength = p.bloomStrength;
+    }
+
+    // Regenerate sky-matched PMREM environment reflections so car clearcoat mirrors the exact sky!
+    if (this.envTexture) {
+      this.envTexture.dispose();
+    }
+    this.envTexture = createSkyEnvironmentMap(this.renderer, tod);
+    this.scene.environment = this.envTexture;
+  }
+
+  public addShake(amount: number): void {
+    this.shakeTrauma = Math.min(1.0, this.shakeTrauma + amount);
+  }
+
+  public rotateGarageOrbit(deltaYaw: number): void {
+    this.garageOrbitAngle += deltaYaw;
+  }
+
+  public snapCameraToNext(): void {
+    this.snapNextCamera = true;
+  }
+
+  public updateCamera(
+    mode: CameraMode,
+    px: number,
+    py: number,
+    pz: number,
+    heading: number,
+    speed: number,
+    burstActive: boolean,
+    isTitle: boolean,
+    isGarage: boolean,
+    dt: number,
+    garageFootprint?: GarageVehicleFootprint
+  ): void {
+    this.elapsedTime += dt;
+    this.skyMat.uniforms.uTime.value = this.elapsedTime;
+    this.skyMesh.position.set(px, 0, pz);
+
+    // Keep shadow frustum centered near the player for razor-sharp shadows everywhere in Bayshore
+    const p = getSkyPalette(this.currentTimeOfDay);
+    this.keyLight.position.set(px + p.keyPos.x, p.keyPos.y, pz + p.keyPos.z);
+    this.keyLight.target.position.set(px, py, pz);
+
+    if (isTitle) {
+      // Heroic low three-quarter view placing the sculpted crimson coupe cleanly to the RIGHT of the title buttons
+      this.titleOrbitAngle += dt * 0.05;
+      const orbit = 0.52 + Math.sin(this.titleOrbitAngle) * 0.06;
+      const r = 8.6;
+      this.targetPos.set(
+        px - Math.sin(orbit) * r,
+        py + 1.54 + Math.sin(this.titleOrbitAngle * 0.7) * 0.06,
+        pz + Math.cos(orbit) * r
+      );
+      this.targetLook.set(px - 1.9, py + 1.06, pz - 4.5);
+      const blend = this.snapNextCamera ? 1 : 1 - Math.exp(-4.0 * dt);
+      this.snapNextCamera = false;
+      this.camPos.lerp(this.targetPos, blend);
+      this.camLook.lerp(this.targetLook, blend);
+      this.camera.position.copy(this.camPos);
+      this.camera.lookAt(this.camLook);
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 44, 4, dt);
+      this.camera.updateProjectionMatrix();
+      return;
+    }
+
+    if (isGarage) {
+      this.garageOrbitAngle += dt * 0.16;
+      const footprint = garageFootprint ?? { length: 4.5, width: 1.95, height: 1.35 };
+      const pose = computeGarageCameraPose(
+        footprint,
+        this.garageOrbitAngle,
+        this.camera.aspect || 16 / 9,
+        GARAGE_CAMERA_FOV
+      );
+      this.targetPos.set(px + pose.position.x, py + pose.position.y, pz + pose.position.z);
+      this.targetLook.set(px + pose.lookAt.x, py + pose.lookAt.y, pz + pose.lookAt.z);
+      if (this.snapNextCamera) {
+        this.camPos.copy(this.targetPos);
+        this.camLook.copy(this.targetLook);
+        this.camera.fov = pose.fov;
+        this.snapNextCamera = false;
+      } else {
+        this.camPos.lerp(this.targetPos, 1 - Math.exp(-6.0 * dt));
+        this.camLook.lerp(this.targetLook, 1 - Math.exp(-7.0 * dt));
+        this.camera.fov = THREE.MathUtils.damp(this.camera.fov, pose.fov, 5, dt);
+      }
+      this.camera.position.copy(this.camPos);
+      this.camera.lookAt(this.camLook);
+      this.camera.updateProjectionMatrix();
+      return;
+    }
+
+    const bx = Math.sin(heading);
+    const bz = Math.cos(heading);
+    const rx = Math.cos(heading);
+    const rz = -Math.sin(heading);
+
+    if (mode === 'hood') {
+      this.targetPos.set(px - bx * 0.35, py + 1.38, pz - bz * 0.35);
+      this.targetLook.set(px - bx * 32, py + 1.12, pz - bz * 32);
+    } else if (mode === 'cinematicDrift') {
+      this.targetPos.set(px + bx * 7.6 + rx * 3.8, py + 2.8, pz + bz * 7.6 + rz * 3.8);
+      this.targetLook.set(px - bx * 8, py + 1.05, pz - bz * 8);
+    } else if (mode === 'chaseFar') {
+      this.targetPos.set(px + bx * 10.6, py + 3.4, pz + bz * 10.6);
+      this.targetLook.set(px - bx * 16, py + 1.1, pz - bz * 16);
+    } else {
+      // Athletic low chase cam matching modern AAA street racers (NFS / Forza Horizon)
+      this.targetPos.set(px + bx * 7.4, py + 2.15, pz + bz * 7.4);
+      this.targetLook.set(px - bx * 18, py + 1.02, pz - bz * 18);
+    }
+
+    const kPos = mode === 'hood' ? 24 : 9.0;
+    const kLook = mode === 'hood' ? 28 : 12.5;
+    if (this.snapNextCamera) {
+      this.camPos.copy(this.targetPos);
+      this.camLook.copy(this.targetLook);
+      this.snapNextCamera = false;
+    } else {
+      this.camPos.lerp(this.targetPos, 1 - Math.exp(-kPos * dt));
+      this.camLook.lerp(this.targetLook, 1 - Math.exp(-kLook * dt));
+    }
+
+    // Decaying trauma^2 camera shake
+    this.shakeTrauma = Math.max(0, this.shakeTrauma - dt * 2.2);
+    const shake = this.shakeTrauma * this.shakeTrauma * 0.55;
+    const sx = shake > 0.001 ? (Math.random() - 0.5) * shake : 0;
+    const sy = shake > 0.001 ? (Math.random() - 0.5) * shake : 0;
+
+    this.camera.position.set(this.camPos.x + sx, this.camPos.y + sy, this.camPos.z);
+    this.camera.lookAt(this.camLook);
+
+    // Dynamic speed FOV warp + Burst punch
+    const targetFov = 54 + Math.min(20, Math.abs(speed) * 0.24) + (burstActive ? 9 : 0);
+    this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 7, dt);
+    this.camera.updateProjectionMatrix();
+  }
+
+  public render(): void {
+    if (this.contextLost) return;
+    if (this.composer && !this.isSoftwareGl) {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
+  }
+
+  public afterDraw(cb: () => number | void, onTimer: (id: number) => void): void {
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    const sync = gl.fenceSync?.(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    if (!sync) {
+      const tid = window.setTimeout(() => cb(), 80);
+      onTimer(tid);
+      return;
+    }
+    const poll = () => {
+      const state = gl.getSyncParameter(sync, gl.SYNC_STATUS);
+      if (state === gl.UNSIGNALED) {
+        onTimer(window.setTimeout(poll, 5));
+      } else {
+        gl.deleteSync(sync);
+        onTimer(window.setTimeout(() => cb(), 80));
+      }
+    };
+    onTimer(window.setTimeout(poll, 5));
+  }
+
+  public dispose(): void {
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestored);
+    this.envTexture?.dispose();
+    this.composer?.dispose();
+    this.renderer.dispose();
+  }
+}

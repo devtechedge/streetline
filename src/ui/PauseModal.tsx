@@ -1,0 +1,167 @@
+'use client';
+
+import React from 'react';
+import { Play, RotateCcw, Home, Wrench, Map, Trophy, AlertTriangle } from 'lucide-react';
+import { ModeResultSummary } from '../core/types';
+
+interface PauseModalProps {
+  onResume: () => void;
+  onRestart: () => void;
+  onGarage: () => void;
+  onMap: () => void;
+  onTitle: () => void;
+}
+
+export function PauseModal({ onResume, onRestart, onGarage, onMap, onTitle }: PauseModalProps) {
+  return (
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/65 p-4">
+      <div className="hud-panel w-full max-w-sm p-6">
+        <h2 className="font-display text-3xl italic text-[#f5d000] uppercase mb-1">Paused</h2>
+        <p className="text-xs font-telemetry text-slate-400 mb-5">BAYSHORE SESSION SUSPENDED</p>
+        <div className="flex flex-col gap-2.5">
+          <button
+            type="button"
+            onClick={onResume}
+            className="skew-accent bg-[#f5d000] text-[#0c0e12] font-display text-sm uppercase py-3 cursor-pointer"
+          >
+            <span className="unskew-text inline-flex items-center justify-center gap-2">
+              <Play className="w-4 h-4 fill-current" /> Resume
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={onRestart}
+            className="skew-accent bg-[#1c2330] hover:bg-[#263042] text-white font-display text-sm uppercase py-2.5 border border-white/15 cursor-pointer"
+          >
+            <span className="unskew-text inline-flex items-center justify-center gap-2">
+              <RotateCcw className="w-4 h-4" /> Restart Event
+            </span>
+          </button>
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={onGarage}
+              className="skew-accent bg-[#151a24] hover:bg-[#1e2636] text-white font-display text-xs uppercase py-2.5 border border-white/15 cursor-pointer"
+            >
+              <span className="unskew-text inline-flex items-center justify-center gap-1.5">
+                <Wrench className="w-3.5 h-3.5 text-[#f5d000]" /> Garage
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={onMap}
+              className="skew-accent bg-[#151a24] hover:bg-[#1e2636] text-white font-display text-xs uppercase py-2.5 border border-white/15 cursor-pointer"
+            >
+              <span className="unskew-text inline-flex items-center justify-center gap-1.5">
+                <Map className="w-3.5 h-3.5 text-[#00f0ff]" /> City Map
+              </span>
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={onTitle}
+            className="mt-1 text-xs font-telemetry uppercase text-slate-400 hover:text-white py-2 cursor-pointer inline-flex items-center justify-center gap-1.5"
+          >
+            <Home className="w-3.5 h-3.5" /> Return to Title
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface ResultModalProps {
+  summary: ModeResultSummary;
+  onPlayAgain: () => void;
+  onFreeRoam: () => void;
+  onGarage: () => void;
+  onMap: () => void;
+}
+
+export function ResultModal({ summary, onPlayAgain, onFreeRoam, onGarage, onMap }: ResultModalProps) {
+  return (
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/72 p-4">
+      <div className="hud-panel w-full max-w-md p-6">
+        <div className="flex items-center gap-3 mb-2">
+          {summary.won ? (
+            <Trophy className="w-8 h-8 text-[#f5d000]" />
+          ) : (
+            <AlertTriangle className="w-8 h-8 text-[#ff1f5a]" />
+          )}
+          <div>
+            <h2
+              className={`font-display text-3xl italic uppercase leading-none ${
+                summary.won ? 'text-[#f5d000]' : 'text-[#ff1f5a]'
+              }`}
+            >
+              {summary.won ? 'Victory' : summary.title === 'BUSTED' ? 'Busted' : 'Event Over'}
+            </h2>
+            <p className="text-xs font-telemetry text-slate-300 mt-1">{summary.title}</p>
+          </div>
+        </div>
+
+        <p className="text-sm text-slate-200 mb-5">{summary.reason}</p>
+        {summary.sideBetOutcome && (
+          <p className="text-xs font-telemetry text-[#00f0ff] mb-4">{summary.sideBetOutcome}</p>
+        )}
+
+        <div className="grid grid-cols-3 gap-2.5 mb-5 text-center font-telemetry">
+          <div className="bg-black/45 p-3 border border-white/10">
+            <div className="text-[10px] text-slate-400">CASH</div>
+            <div className="text-lg font-bold text-[#10b981]">
+              +${summary.cashEarned.toLocaleString()}
+            </div>
+          </div>
+          <div className="bg-black/45 p-3 border border-white/10">
+            <div className="text-[10px] text-slate-400">TIME</div>
+            <div className="text-lg font-bold text-white">{summary.timeSec.toFixed(1)}s</div>
+          </div>
+          <div className="bg-black/45 p-3 border border-white/10">
+            <div className="text-[10px] text-slate-400">
+              {summary.score !== undefined ? 'SCORE' : 'PASS XP'}
+            </div>
+            <div className="text-lg font-bold text-[#f5d000]">
+              {summary.score !== undefined ? summary.score.toLocaleString() : `+${summary.xpEarned}`}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-2.5">
+          <button
+            type="button"
+            data-start="true"
+            onClick={onPlayAgain}
+            className="skew-accent bg-[#f5d000] text-[#0c0e12] font-display text-sm uppercase py-3 cursor-pointer"
+          >
+            <span className="unskew-text inline-flex items-center justify-center gap-2">
+              <RotateCcw className="w-4 h-4" /> Play Again
+            </span>
+          </button>
+          <div className="grid grid-cols-3 gap-2">
+            <button
+              type="button"
+              onClick={onFreeRoam}
+              className="bg-[#1c2330] hover:bg-[#263042] text-white text-xs font-display uppercase py-2.5 cursor-pointer border border-white/10"
+            >
+              Roam
+            </button>
+            <button
+              type="button"
+              onClick={onGarage}
+              className="bg-[#1c2330] hover:bg-[#263042] text-white text-xs font-display uppercase py-2.5 cursor-pointer border border-white/10"
+            >
+              Garage
+            </button>
+            <button
+              type="button"
+              onClick={onMap}
+              className="bg-[#1c2330] hover:bg-[#263042] text-white text-xs font-display uppercase py-2.5 cursor-pointer border border-white/10"
+            >
+              Map
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

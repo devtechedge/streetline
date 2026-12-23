@@ -1,0 +1,112 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  html,
+  body {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: #0c0e12;
+    color: #f4f6f8;
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    touch-action: manipulation;
+  }
+
+  /* Street-art condensed display styling using zero external CDN fonts */
+  .font-display {
+    font-family: "Arial Black", "Impact", "Helvetica Neue Condensed Bold", ui-sans-serif, system-ui, sans-serif;
+    letter-spacing: -0.02em;
+  }
+
+  .font-telemetry {
+    font-family: ui-monospace, "SFMono-Regular", "Cascadia Mono", Menlo, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.skew-accent {
+  transform: skewX(-10deg);
+}
+
+.unskew-text {
+  transform: skewX(10deg);
+}
+
+.hud-text-stroke {
+  text-shadow: 0 2px 0 rgba(0, 0, 0, 0.9), 0 0 12px rgba(0, 0, 0, 0.75);
+}
+
+.hud-panel {
+  background: rgba(12, 15, 20, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+/* Custom sleek range sliders for Garage */
+input[type="range"].sl-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  background: rgba(255, 255, 255, 0.14);
+  outline: none;
+  border-radius: 2px;
+}
+
+input[type="range"].sl-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  background: #f5d000;
+  border: 2px solid #0c0e12;
+  cursor: pointer;
+  transform: skewX(-10deg);
+}
+
+input[type="range"].sl-slider::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  background: #f5d000;
+  border: 2px solid #0c0e12;
+  border-radius: 0;
+  cursor: pointer;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .motion-safe-only {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* Overlay hover-reveal scrollbars on inner panes (html/body stay native) */
+:where(main, section, aside, div, ul, ol, pre):not(html):not(body) {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+:where(main, section, aside, div, ul, ol, pre):not(html):not(body):hover,
+:where(main, section, aside, div, ul, ol, pre):not(html):not(body):focus-within {
+  scrollbar-color: rgba(245, 208, 0, 0.55) transparent;
+}
+:where(main, section, aside, div, ul, ol, pre):not(html):not(body)::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+:where(main, section, aside, div, ul, ol, pre):not(html):not(body)::-webkit-scrollbar-track {
+  background: transparent;
+}
+:where(main, section, aside, div, ul, ol, pre):not(html):not(body)::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 3px;
+}
+:where(main, section, aside, div, ul, ol, pre):not(html):not(body):hover::-webkit-scrollbar-thumb,
+:where(main, section, aside, div, ul, ol, pre):not(html):not(body):focus-within::-webkit-scrollbar-thumb {
+  background: rgba(245, 208, 0, 0.55);
+}
+:where(main, section, aside, div, ul, ol, pre)::-webkit-scrollbar-button {
+  display: none;
+}

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Streetline Overdrive">
+  <rect width="64" height="64" rx="10" fill="#0c0e12"/>
+  <path d="M8 40 L24 20 L34 20 L18 40 Z" fill="#f5d000"/>
+  <path d="M34 40 L50 20 L56 20 L40 40 Z" fill="#22e3e8"/>
+  <rect x="8" y="44" width="48" height="6" rx="1" fill="#f5d000"/>
+  <rect x="8" y="52" width="30" height="3" rx="1" fill="#22e3e8"/>
+</svg>

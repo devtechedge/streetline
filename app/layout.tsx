@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from 'next';
 import './globals.css';
 
 export const metadata: Metadata = {
+  metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL || 'https://streetline-overdrive.vercel.app'),
   title: 'STREETLINE: OVERDRIVE',
   description:
     '3D arcade street racing across Bayshore with 7 modes, Heat 1-5 police pursuits, deep vehicle customization, and procedural WebGL2 graphics and audio.',

@@ -1,4 +1,4 @@
-# STREETLINE: OVERDRIVE — Architecture
+# STREETLINE: OVERDRIVE - Architecture
 
 ## Core Simulation Separation
 
@@ -21,11 +21,11 @@ When software WebGL (`SwiftShader`, `llvmpipe`, `softpipe`) is detected via rend
 2. **Wall-Slide Without Sticking**: `resolveBuildingCollision` computes the minimum penetration normal and pushes the vehicle outward while reflecting only the normal velocity component, keeping tangential sliding fluid.
 3. **Zero External Assets**: All textures (`asphalt`, `windowFacade`, `wrapCanvas`, `plateTexture`, `contactShadow`) are synthesized onto offscreen `<canvas>` elements with `SRGBColorSpace` on albedo maps and hardware anisotropy.
 4. **Defensive Persistence**: `loadSaveData()` validates stored JSON with Zod and falls back gracefully via `migrateSave()`, guaranteeing starter vehicles and non-negative numeric fields.
-5. **Relative Static Subpath Safety**: `vite.config.ts` sets `base: './'`, navigation uses React state + URL hash fragments (`#build=SL1:...`), and CI verifies `dist/index.html` contains zero root-absolute `/assets/` references.
+5. **Relative Static Subpath Safety**: `vite.config.ts` sets `base: './'`, navigation uses React state + URL hash fragments (`#build=SL1:...`), and the primary deploy is the Vercel Next.js production alias, and an optional static Vite bundle can be built with `npm run build:static`.
 
 ## Architecture Decision Records (ADRs)
 
-- **ADR-01 — Pure Core Package**: Keeping `src/core/` free of browser globals allows deterministic `node:test` execution via `tsx --test` across physics, AI, economy, pursuit tech, and all 7 mode state machines in ~1 second.
-- **ADR-02 — Dual Nitrous Separation**: Standard nitrous (`Shift`) provides steady refillable speed, while 3-tier Burst Nitrous (`E`) rewards risk-taking (drifting, near-misses, oncoming traffic, drafting, big air, smashables) with immediate impulse and tire-grip surge.
-- **ADR-03 — Procedural Exhaust & Music Audio**: Synthesizing engine harmonics, overrun crackle, turbo flutter, tire screech, Doppler sirens, Burst chimes, and driving beats via Web Audio avoids copyright risk and eliminates external audio loading failures.
-- **ADR-04 — Zero `backdrop-filter` Over WebGL**: HUD panels use high-contrast `rgba(...)` surfaces rather than CSS blur filters so compositing stays crisp and stalls are avoided on software WebGL and mobile GPUs.
+- **ADR-01 - Pure Core Package**: Keeping `src/core/` free of browser globals allows deterministic `node:test` execution via `tsx --test` across physics, AI, economy, pursuit tech, and all 7 mode state machines in ~1 second.
+- **ADR-02 - Dual Nitrous Separation**: Standard nitrous (`Shift`) provides steady refillable speed, while 3-tier Burst Nitrous (`E`) rewards risk-taking (drifting, near-misses, oncoming traffic, drafting, big air, smashables) with immediate impulse and tire-grip surge.
+- **ADR-03 - Procedural Exhaust & Music Audio**: Synthesizing engine harmonics, overrun crackle, turbo flutter, tire screech, Doppler sirens, Burst chimes, and driving beats via Web Audio avoids copyright risk and eliminates external audio loading failures.
+- **ADR-04 - Zero `backdrop-filter` Over WebGL**: HUD panels use high-contrast `rgba(...)` surfaces rather than CSS blur filters so compositing stays crisp and stalls are avoided on software WebGL and mobile GPUs.

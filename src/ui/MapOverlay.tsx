@@ -1,0 +1,393 @@
+'use client';
+
+import React, { useState } from 'react';
+import { X, Flag, Flame, Shield, Sun, Sunset, Moon, Zap, Trophy, CheckCircle2, Settings, RotateCcw } from 'lucide-react';
+import { GameModeId, GraphicsQuality, HotPursuitRole, SaveDataV1, TimeOfDay } from '../core/types';
+import { RIVAL_SIDE_BETS, claimContract, claimSpeedPassTier, getSpeedPassReward } from '../core/economy';
+
+type MapTab = 'events' | 'contracts' | 'pass' | 'settings';
+
+interface MapOverlayProps {
+  save: SaveDataV1;
+  onLaunchMode: (
+    mode: GameModeId,
+    options?: {
+      courseId?: string;
+      sideBetRival?: string | null;
+      sideBetAmount?: number;
+      hotPursuitRole?: HotPursuitRole;
+    }
+  ) => void;
+  onUpdateSave: (next: SaveDataV1) => void;
+  onResetSave: () => void;
+  onClose: () => void;
+}
+
+export function MapOverlay({ save, onLaunchMode, onUpdateSave, onResetSave, onClose }: MapOverlayProps) {
+  const [tab, setTab] = useState<MapTab>('events');
+  const [selectedBet, setSelectedBet] = useState<string>('');
+  const [hpRole, setHpRole] = useState<HotPursuitRole>(save.hotPursuitRole);
+
+  const activeBet = RIVAL_SIDE_BETS.find((b) => b.id === selectedBet);
+
+  const events: Array<{
+    mode: GameModeId;
+    courseId?: string;
+    title: string;
+    district: string;
+    reward: string;
+    tag: string;
+    accent: string;
+  }> = [
+    { mode: 'streetRace', courseId: 'street_circuit', title: 'Neon Loop Circuit', district: 'Downtown', reward: '$16k', tag: 'STREET', accent: '#f5d000' },
+    { mode: 'streetRace', courseId: 'street_sprint', title: 'Bayshore Ring Sprint', district: 'Highway', reward: '$22k', tag: 'SPRINT', accent: '#f5d000' },
+    { mode: 'takeover', courseId: 'takeover_docks', title: 'Harbor Takeover', district: 'Docks', reward: '$14k', tag: 'STUNT', accent: '#ff5f00' },
+    { mode: 'dragRace', courseId: 'drag_quarter', title: 'Quarter-Mile Drag', district: 'Central Blvd', reward: '$15k', tag: 'VOL.7', accent: '#00f0ff' },
+    { mode: 'dragRace', courseId: 'drag_half', title: 'Half-Mile Overdrive', district: 'Central Blvd', reward: '$24k', tag: 'VOL.7', accent: '#00f0ff' },
+    { mode: 'driftPro', courseId: 'drift_hills', title: 'Touge Drift Pro', district: 'Hills', reward: '$18.5k', tag: 'VOL.7', accent: '#ff2e93' },
+    { mode: 'linkup', courseId: 'linkup_chaos', title: 'Bayshore Linkup Riot', district: 'Docks', reward: '$28k', tag: 'CO-OP', accent: '#ff5f00' },
+    { mode: 'hotPursuit', courseId: 'hot_pursuit', title: 'Hot Pursuit Run', district: 'Highway', reward: '$25k', tag: 'VOL.8', accent: '#38bdf8' },
+    { mode: 'lockdown', title: 'Lockdown Extraction', district: 'All Bayshore', reward: 'HOT RIDE', tag: 'VOL.9', accent: '#ff1f5a' },
+  ];
+
+  const handleClaimContract = (id: string) => {
+    const clone: SaveDataV1 = { ...save, contracts: save.contracts.map((c) => ({ ...c })) };
+    if (claimContract(clone, id) > 0) onUpdateSave(clone);
+  };
+
+  const handleClaimTier = (tier: number) => {
+    const clone: SaveDataV1 = { ...save, claimedPassTiers: [...save.claimedPassTiers] };
+    if (claimSpeedPassTier(clone, tier) > 0) onUpdateSave(clone);
+  };
+
+  return (
+    <div className="fixed inset-0 z-40 bg-black/80 flex items-center justify-center p-4">
+      <div className="hud-panel w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
+        {/* Header */}
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-white/12">
+          <div>
+            <h2 className="font-display italic text-2xl text-white uppercase leading-none">
+              Bayshore Map & Events
+            </h2>
+            <div className="text-xs font-telemetry text-slate-300 mt-1">
+              WEEK {save.weekNumber}/4 · DAY {save.weekDay}/7 ({save.weekDay === 7 ? 'QUALIFIER' : 'THE GRAND PREP'}) · BANK{' '}
+              <span className="text-[#10b981] font-bold">${save.bankedCash.toLocaleString()}</span>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close Map"
+            className="w-9 h-9 bg-white/10 hover:bg-[#f5d000] hover:text-[#0c0e12] flex items-center justify-center cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Navigation Tabs */}
+        <div className="flex items-center gap-1 px-5 py-2 border-b border-white/10 bg-black/30">
+          {[
+            { id: 'events' as MapTab, label: '7 Modes & Races', icon: Flag },
+            { id: 'contracts' as MapTab, label: 'Contracts', icon: CheckCircle2 },
+            { id: 'pass' as MapTab, label: `Speed Pass T${save.speedPassTier}`, icon: Trophy },
+            { id: 'settings' as MapTab, label: 'Settings', icon: Settings },
+          ].map((t) => {
+            const Icon = t.icon;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setTab(t.id)}
+                className={`px-3.5 py-1.5 text-xs font-display uppercase inline-flex items-center gap-1.5 cursor-pointer ${
+                  tab === t.id ? 'bg-[#f5d000] text-[#0c0e12]' : 'text-slate-300 hover:bg-white/10'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" /> {t.label}
+              </button>
+            );
+          })}
+
+          {/* Day / Sunset / Night Quick Switch */}
+          <div className="ml-auto flex items-center gap-1">
+            {([
+              { id: 'day' as TimeOfDay, icon: Sun, label: 'Day' },
+              { id: 'sunset' as TimeOfDay, icon: Sunset, label: 'Sunset' },
+              { id: 'night' as TimeOfDay, icon: Moon, label: 'Night' },
+            ]).map(({ id, icon: Icon, label }) => (
+              <button
+                key={id}
+                type="button"
+                aria-label={`Set time to ${label}`}
+                onClick={() =>
+                  onUpdateSave({
+                    ...save,
+                    settings: { ...save.settings, timeOfDay: id },
+                  })
+                }
+                className={`w-8 h-8 flex items-center justify-center cursor-pointer ${
+                  save.settings.timeOfDay === id ? 'bg-[#00f0ff] text-[#0c0e12]' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Body */}
+        <div className="p-5 overflow-y-auto sl-scroll flex-1">
+          {tab === 'events' && (
+            <div className="space-y-4">
+              {/* Role & Side-Bet bar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 bg-black/40 p-3 border border-white/10 text-xs font-telemetry">
+                <div className="flex items-center gap-2">
+                  <Shield className="w-4 h-4 text-[#00f0ff]" />
+                  <span className="text-slate-300">HOT PURSUIT ROLE:</span>
+                  {(['racer', 'cop'] as HotPursuitRole[]).map((role) => (
+                    <button
+                      key={role}
+                      type="button"
+                      onClick={() => setHpRole(role)}
+                      className={`px-3 py-1 uppercase font-display cursor-pointer ${
+                        hpRole === role ? 'bg-[#00f0ff] text-[#0c0e12]' : 'bg-white/10 text-white'
+                      }`}
+                    >
+                      {role}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <Flame className="w-4 h-4 text-[#f5d000]" />
+                  <span className="text-slate-300">SIDE-BET:</span>
+                  <select
+                    value={selectedBet}
+                    onChange={(e) => setSelectedBet(e.target.value)}
+                    className="bg-[#12161d] border border-white/20 px-2 py-1 text-white"
+                  >
+                    <option value="">None</option>
+                    {RIVAL_SIDE_BETS.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name} (${b.wager.toLocaleString()})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                {events.map((ev) => (
+                  <button
+                    key={`${ev.mode}_${ev.courseId ?? 'x'}`}
+                    type="button"
+                    onClick={() =>
+                      onLaunchMode(ev.mode, {
+                        courseId: ev.courseId,
+                        sideBetRival: ev.mode === 'streetRace' && activeBet ? activeBet.name : null,
+                        sideBetAmount: ev.mode === 'streetRace' && activeBet ? activeBet.wager : 0,
+                        hotPursuitRole: hpRole,
+                      })
+                    }
+                    className="text-left p-3.5 bg-black/45 border border-white/14 hover:border-[#f5d000] transition-colors cursor-pointer group"
+                  >
+                    <div className="flex items-center justify-between text-[10px] font-telemetry mb-1">
+                      <span style={{ color: ev.accent }} className="font-bold">
+                        {ev.tag}
+                      </span>
+                      <span className="text-slate-400">{ev.district}</span>
+                    </div>
+                    <div className="font-display text-base uppercase text-white group-hover:text-[#f5d000]">
+                      {ev.title}
+                    </div>
+                    <div className="flex items-center justify-between mt-2 font-telemetry text-xs">
+                      <span className="text-[#10b981] font-bold">{ev.reward}</span>
+                      <span className="text-slate-300 inline-flex items-center gap-1">
+                        <Zap className="w-3 h-3 text-[#f5d000]" /> Launch
+                      </span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {tab === 'contracts' && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {save.contracts.map((c) => {
+                const done = c.progress >= c.target;
+                return (
+                  <div key={c.id} className="p-3.5 bg-black/45 border border-white/12 flex flex-col justify-between gap-2">
+                    <div>
+                      <div className="flex justify-between items-baseline">
+                        <span className="font-display text-sm uppercase text-white">{c.title}</span>
+                        <span className="font-telemetry text-xs text-[#10b981]">
+                          ${c.rewardCash.toLocaleString()}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-400 mt-1">{c.description}</p>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <div className="flex-1 h-2 bg-white/10">
+                        <div
+                          className="h-full bg-[#f5d000]"
+                          style={{ width: `${Math.min(100, (c.progress / c.target) * 100)}%` }}
+                        />
+                      </div>
+                      <span className="font-telemetry text-[11px] text-white">
+                        {c.progress}/{c.target}
+                      </span>
+                      {done && !c.claimed ? (
+                        <button
+                          type="button"
+                          onClick={() => handleClaimContract(c.id)}
+                          className="px-3 py-1 bg-[#10b981] text-[#0c0e12] font-display text-[10px] uppercase cursor-pointer"
+                        >
+                          Claim
+                        </button>
+                      ) : c.claimed ? (
+                        <span className="font-telemetry text-[10px] text-slate-500">CLAIMED</span>
+                      ) : null}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {tab === 'pass' && (
+            <div>
+              <div className="text-xs font-telemetry text-slate-300 mb-3">
+                SPEED PASS TIER <span className="text-[#f5d000] font-bold">{save.speedPassTier}/30</span> · XP{' '}
+                {save.speedPassXp.toLocaleString()}
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2">
+                {Array.from({ length: 15 }, (_, idx) => idx + 1).map((tier) => {
+                  const reward = getSpeedPassReward(tier);
+                  const unlocked = save.speedPassTier >= tier;
+                  const claimed = save.claimedPassTiers.includes(tier);
+                  return (
+                    <div
+                      key={tier}
+                      className={`p-2.5 border text-xs font-telemetry ${
+                        unlocked ? 'border-[#f5d000]/70 bg-[#f5d000]/10' : 'border-white/10 bg-black/35 opacity-65'
+                      }`}
+                    >
+                      <div className="font-display text-white">TIER {tier}</div>
+                      <div className="text-[10px] text-slate-300 truncate">{reward.label}</div>
+                      <div className="text-[#10b981] font-bold mt-1">${reward.cash.toLocaleString()}</div>
+                      {unlocked && !claimed ? (
+                        <button
+                          type="button"
+                          onClick={() => handleClaimTier(tier)}
+                          className="w-full mt-1.5 py-1 bg-[#f5d000] text-[#0c0e12] font-display text-[10px] uppercase cursor-pointer"
+                        >
+                          Claim
+                        </button>
+                      ) : claimed ? (
+                        <div className="text-[10px] text-slate-400 mt-1">CLAIMED</div>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {tab === 'settings' && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5 text-xs font-telemetry">
+              <div className="space-y-3">
+                <div>
+                  <div className="text-slate-300 mb-1">GRAPHICS QUALITY</div>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {(['auto', 'low', 'medium', 'high'] as GraphicsQuality[]).map((g) => (
+                      <button
+                        key={g}
+                        type="button"
+                        onClick={() => onUpdateSave({ ...save, settings: { ...save.settings, graphics: g } })}
+                        className={`py-2 uppercase font-display border cursor-pointer ${
+                          save.settings.graphics === g ? 'bg-[#f5d000] text-[#0c0e12]' : 'border-white/15 text-white'
+                        }`}
+                      >
+                        {g}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-300 mb-1">SPEED UNIT</div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(['mph', 'kmh'] as const).map((u) => (
+                      <button
+                        key={u}
+                        type="button"
+                        onClick={() => onUpdateSave({ ...save, settings: { ...save.settings, speedUnit: u } })}
+                        className={`py-2 uppercase font-display border cursor-pointer ${
+                          save.settings.speedUnit === u ? 'bg-[#00f0ff] text-[#0c0e12]' : 'border-white/15 text-white'
+                        }`}
+                      >
+                        {u}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                <div>
+                  <div className="flex justify-between mb-1">
+                    <span>MASTER VOLUME</span>
+                    <span>{Math.round(save.settings.masterVolume * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={save.settings.masterVolume}
+                    onChange={(e) =>
+                      onUpdateSave({
+                        ...save,
+                        settings: { ...save.settings, masterVolume: Number(e.target.value) },
+                      })
+                    }
+                    className="sl-slider w-full"
+                  />
+                </div>
+                <div>
+                  <div className="flex justify-between mb-1">
+                    <span>MUSIC VOLUME</span>
+                    <span>{Math.round(save.settings.musicVolume * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={save.settings.musicVolume}
+                    onChange={(e) =>
+                      onUpdateSave({
+                        ...save,
+                        settings: { ...save.settings, musicVolume: Number(e.target.value) },
+                      })
+                    }
+                    className="sl-slider w-full"
+                  />
+                </div>
+                <div className="pt-2">
+                  <button
+                    type="button"
+                    onClick={onResetSave}
+                    className="inline-flex items-center gap-2 px-4 py-2 bg-[#ff1f5a]/25 border border-[#ff1f5a] text-[#ff1f5a] hover:bg-[#ff1f5a] hover:text-white font-display uppercase cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" /> Reset Save Progress
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

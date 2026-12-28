@@ -1,0 +1,1352 @@
+import * as THREE from 'three';
+import {
+  ActiveEventHud,
+  CameraMode,
+  ComboPopup,
+  CopUnit,
+  GameModeId,
+  GamePhase,
+  HotPursuitRole,
+  HudSnapshot,
+  InputState,
+  MinimapBlip,
+  ModeResultSummary,
+  RacerAiState,
+  RoadblockDef,
+  SaveDataV1,
+  SpikeStripHazard,
+  TimeOfDay,
+  TrafficCar,
+  VehicleCustomization,
+  VehicleState,
+} from '../core/types';
+import {
+  computeEffectiveStats,
+  createDefaultCustomization,
+  getVehicleSpec,
+} from '../core/customize';
+import {
+  FIXED_DT,
+  MAX_FRAME_DT,
+  createVehicleState,
+  resetVehicleToSafe,
+  resolveVehicleToVehicleCollision,
+  stepVehiclePhysics,
+} from '../core/physics';
+import {
+  addHeat,
+  createEmptyInput,
+  createInitialPursuitState,
+  getDesiredCopMix,
+  spawnCopUnit,
+  spawnTrafficCars,
+  stepPursuitSystem,
+  stepRacerAi,
+  stepTrafficCars,
+} from '../core/ai';
+import {
+  activateEsfShield,
+  createPursuitTechSlots,
+  deploySpikeStrip,
+  stepEmpLock,
+  stepPursuitTechCooldowns,
+  stepSpikeStrips,
+} from '../core/pursuitTech';
+import { addBurstCharge } from '../core/nitrous';
+import {
+  addSpeedPassXp,
+  advanceCalendarDay,
+  bankSessionCash,
+  forfeitSessionCash,
+  heatMultiplier,
+  incrementContract,
+} from '../core/economy';
+import { BayshoreWorld, createBayshoreWorld, getDistrictAt } from '../core/world';
+import { StreetRaceState, createStreetRace, getStreetRaceHud, stepStreetRace } from '../core/modes/streetRace';
+import { TakeoverState, awardTakeoverPoints, createTakeover, getTakeoverHud, stepTakeover } from '../core/modes/takeover';
+import { DragRaceState, createDragRace, getDragRaceHud, stepDragRace } from '../core/modes/dragRace';
+import { DriftProState, createDriftPro, getDriftProHud, stepDriftPro } from '../core/modes/driftPro';
+import { LinkupState, createLinkup, getLinkupHud, recordLinkupJump, recordLinkupSmash, stepLinkup } from '../core/modes/linkup';
+import { HotPursuitState, createHotPursuit, getHotPursuitHud, stepHotPursuit } from '../core/modes/hotPursuit';
+import { LockdownState, createLockdown, getLockdownHud, stepLockdown } from '../core/modes/lockdown';
+import { StreetlineRenderer } from './renderer';
+import { CityMeshBundle, buildBayshoreCity } from './cityMesh';
+import { VehicleMeshBundle, buildExtractionTruckMesh, buildTrafficMesh, buildVehicleMesh } from './carMesh';
+import { StreetArtVfxSystem } from './vfx';
+import { ProceduralAudioEngine } from './audio';
+
+export interface EngineCallbacks {
+  onHudUpdate: (snapshot: HudSnapshot) => void;
+  onResult: (summary: ModeResultSummary) => void;
+  onSaveChanged: (save: SaveDataV1) => void;
+  onOpenGarage: () => void;
+  onOpenMap: () => void;
+  onTogglePause: () => void;
+}
+
+export class StreetlineGameEngine {
+  private readonly renderer: StreetlineRenderer;
+  private readonly city: CityMeshBundle;
+  private readonly vfx: StreetArtVfxSystem;
+  public readonly audio: ProceduralAudioEngine;
+  public readonly world: BayshoreWorld;
+  private readonly callbacks: EngineCallbacks;
+
+  private save: SaveDataV1;
+  private phase: GamePhase = 'title';
+  private mode: GameModeId = 'freeRoam';
+  private player: VehicleState;
+  private playerMesh: VehicleMeshBundle;
+  private traffic: TrafficCar[] = [];
+  private trafficMeshes: THREE.Group[] = [];
+  private cops: CopUnit[] = [];
+  private copMeshes = new Map<string, VehicleMeshBundle>();
+  private racerMeshes = new Map<string, VehicleMeshBundle>();
+  private extractionTruckMesh: THREE.Group;
+  private spikeHazards: SpikeStripHazard[] = [];
+  private roadblocks: RoadblockDef[] = [];
+  private pursuit = createInitialPursuitState();
+  private techSlots = createPursuitTechSlots();
+
+  // Active mode state objects
+  private streetRace: StreetRaceState | null = null;
+  private takeover: TakeoverState | null = null;
+  private dragRace: DragRaceState | null = null;
+  private driftPro: DriftProState | null = null;
+  private linkup: LinkupState | null = null;
+  private hotPursuit: HotPursuitState | null = null;
+  private lockdown: LockdownState | null = null;
+
+  // Input state
+  private keys = new Set<string>();
+  private edgeBurst = false;
+  private edgeShiftUp = false;
+  private edgeShiftDown = false;
+  private edgeReset = false;
+  private edgeSpike = false;
+  private edgeEmp = false;
+  private edgeEsf = false;
+  private touchInput: Partial<InputState> = {};
+
+  // Loop & timing
+  private rafId = 0;
+  private timerId = 0;
+  private disposed = false;
+  private lastTime = 0;
+  private accumulator = 0;
+  private hitstopTimer = 0;
+  private hudEmitTimer = 0;
+  private simTime = 0;
+  private seq = 1;
+  private popupSeq = 1;
+  private popups: ComboPopup[] = [];
+  private resizeObserver: ResizeObserver;
+  private lastSpeedTrapHit: Record<string, number> = {};
+  private lastResult: ModeResultSummary | null = null;
+
+  constructor(container: HTMLElement, initialSave: SaveDataV1, callbacks: EngineCallbacks) {
+    this.save = initialSave;
+    this.callbacks = callbacks;
+    this.world = createBayshoreWorld();
+
+    this.renderer = new StreetlineRenderer(container, initialSave.settings.graphics, () => {
+      this.emitHud();
+    });
+    this.renderer.setTimeOfDay(initialSave.settings.timeOfDay);
+
+    this.city = buildBayshoreCity(this.world, this.renderer.maxAnisotropy);
+    this.city.setTimeOfDay(initialSave.settings.timeOfDay);
+    this.renderer.scene.add(this.city.group);
+
+    this.vfx = new StreetArtVfxSystem();
+    this.renderer.scene.add(this.vfx.group);
+
+    this.audio = new ProceduralAudioEngine();
+    this.audio.setVolumes(
+      initialSave.settings.masterVolume,
+      initialSave.settings.sfxVolume,
+      initialSave.settings.musicVolume,
+      initialSave.settings.muted
+    );
+
+    // Spawn player on wide clear central Downtown Neon Loop avenue facing north toward skyline vista
+    const spec = getVehicleSpec(initialSave.selectedVehicleId);
+    const cust = initialSave.customizations[spec.id] ?? createDefaultCustomization(spec);
+    this.player = createVehicleState('player', spec, 0, 42, 0, 0);
+    this.playerMesh = buildVehicleMesh(spec, cust, { maxAnisotropy: this.renderer.maxAnisotropy });
+    this.renderer.scene.add(this.playerMesh.group);
+
+    // Ambient traffic
+    this.traffic = spawnTrafficCars(this.world, 22);
+    for (const car of this.traffic) {
+      const m = buildTrafficMesh(car.color);
+      this.renderer.scene.add(m);
+      this.trafficMeshes.push(m);
+    }
+
+    // Extraction truck mesh (visible in Lockdown)
+    this.extractionTruckMesh = buildExtractionTruckMesh();
+    this.extractionTruckMesh.visible = false;
+    this.renderer.scene.add(this.extractionTruckMesh);
+
+    // Initial patrol cruiser
+    this.syncCopCount();
+
+    // Window listeners
+    window.addEventListener('keydown', this.handleKeyDown);
+    window.addEventListener('keyup', this.handleKeyUp);
+    window.addEventListener('blur', this.clearInputs);
+    document.addEventListener('visibilitychange', this.clearInputs);
+
+    this.resizeObserver = new ResizeObserver(() => {
+      this.renderer.resize(container.clientWidth, container.clientHeight);
+    });
+    this.resizeObserver.observe(container);
+    this.renderer.resize(container.clientWidth, container.clientHeight);
+
+    if (!this.renderer.isSoftwareGl) {
+      this.renderer.renderer.compile(this.renderer.scene, this.renderer.camera);
+    }
+
+    this.lastTime = performance.now();
+    this.emitHud();
+    this.scheduleNextFrame();
+  }
+
+  private clearInputs = (): void => {
+    this.keys.clear();
+    this.touchInput = {};
+  };
+
+  private handleKeyDown = (e: KeyboardEvent): void => {
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) {
+      return;
+    }
+    this.audio.unlock();
+    const k = e.code;
+    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(k)) {
+      e.preventDefault();
+    }
+    if (!this.keys.has(k)) {
+      if (k === 'KeyE') this.edgeBurst = true;
+      if (k === 'KeyF' || k === 'KeyQ') this.edgeShiftUp = true;
+      if (k === 'KeyR' && this.phase === 'playing') this.edgeReset = true;
+      if (k === 'Digit1') this.edgeSpike = true;
+      if (k === 'Digit2') this.edgeEmp = true;
+      if (k === 'Digit3') this.edgeEsf = true;
+      if (k === 'KeyC' && this.phase === 'playing') this.cycleCamera();
+      if (k === 'KeyM' && (this.phase === 'playing' || this.phase === 'map')) {
+        this.callbacks.onOpenMap();
+      }
+      if ((k === 'Escape' || k === 'KeyP') && (this.phase === 'playing' || this.phase === 'paused')) {
+        this.callbacks.onTogglePause();
+      }
+    }
+    this.keys.add(k);
+  };
+
+  private handleKeyUp = (e: KeyboardEvent): void => {
+    this.keys.delete(e.code);
+  };
+
+  public setTouchInput(patch: Partial<InputState>): void {
+    this.audio.unlock();
+    this.touchInput = { ...this.touchInput, ...patch };
+    if (patch.burstJustPressed) this.edgeBurst = true;
+    if (patch.shiftUpJustPressed) this.edgeShiftUp = true;
+    if (patch.resetJustPressed) this.edgeReset = true;
+    if (patch.techJustPressed?.spikeStrip) this.edgeSpike = true;
+    if (patch.techJustPressed?.emp) this.edgeEmp = true;
+    if (patch.techJustPressed?.esf) this.edgeEsf = true;
+  }
+
+  public setPhase(phase: GamePhase): void {
+    this.phase = phase;
+    document.body.dataset.state =
+      phase === 'playing' ? 'playing' : phase === 'paused' ? 'paused' : phase === 'result' ? 'gameover' : phase;
+    if (phase !== 'playing') {
+      this.clearInputs();
+    }
+    if (phase === 'garage') {
+      this.renderer.setTimeOfDay('sunset');
+      this.city.setTimeOfDay('sunset');
+    } else if (this.lockdown && phase === 'playing') {
+      this.renderer.setTimeOfDay('blackout');
+      this.city.setTimeOfDay('blackout');
+    } else {
+      this.renderer.setTimeOfDay(this.save.settings.timeOfDay);
+      this.city.setTimeOfDay(this.save.settings.timeOfDay);
+    }
+    this.renderer.snapCameraToNext();
+    this.emitHud();
+  }
+
+  public updateSave(nextSave: SaveDataV1, rebuildPlayerMesh = false): void {
+    const vehicleChanged = nextSave.selectedVehicleId !== this.save.selectedVehicleId;
+    const todChanged = nextSave.settings.timeOfDay !== this.save.settings.timeOfDay;
+    this.save = nextSave;
+    this.audio.setVolumes(
+      nextSave.settings.masterVolume,
+      nextSave.settings.sfxVolume,
+      nextSave.settings.musicVolume,
+      nextSave.settings.muted
+    );
+    this.renderer.applyQuality(nextSave.settings.graphics);
+    if (todChanged && !(this.lockdown && this.phase === 'playing')) {
+      this.renderer.setTimeOfDay(nextSave.settings.timeOfDay);
+      this.city.setTimeOfDay(nextSave.settings.timeOfDay);
+    }
+    if (vehicleChanged || rebuildPlayerMesh) {
+      this.rebuildPlayerVehicleMesh();
+    }
+    this.emitHud();
+  }
+
+  private rebuildPlayerVehicleMesh(): void {
+    const spec = getVehicleSpec(this.save.selectedVehicleId);
+    const cust = this.save.customizations[spec.id] ?? createDefaultCustomization(spec);
+    const pos = { x: this.player.x, y: this.player.y, z: this.player.z, h: this.player.heading };
+    this.renderer.scene.remove(this.playerMesh.group);
+    this.playerMesh.wrapTexture?.dispose();
+    this.player.specId = spec.id;
+    this.player.maxHp = computeEffectiveStats(spec, cust).maxHp;
+    this.player.hp = this.player.maxHp;
+    this.playerMesh = buildVehicleMesh(spec, cust, { maxAnisotropy: this.renderer.maxAnisotropy });
+    this.playerMesh.group.position.set(pos.x, pos.y, pos.z);
+    this.playerMesh.group.rotation.y = pos.h;
+    this.renderer.scene.add(this.playerMesh.group);
+  }
+
+  public rotateGarageCamera(deltaYaw: number): void {
+    this.renderer.rotateGarageOrbit(deltaYaw);
+  }
+
+  public cycleCamera(): void {
+    const order: CameraMode[] = ['chaseNear', 'chaseFar', 'hood', 'cinematicDrift'];
+    const idx = order.indexOf(this.save.settings.cameraMode);
+    this.save.settings.cameraMode = order[(idx + 1) % order.length];
+    this.callbacks.onSaveChanged({ ...this.save });
+    this.emitHud();
+  }
+
+  public toggleCloakedTags(): void {
+    this.save.settings.cloakedTags = !this.save.settings.cloakedTags;
+    this.callbacks.onSaveChanged({ ...this.save });
+    this.emitHud();
+  }
+
+  public toggleSpeedUnit(): void {
+    this.save.settings.speedUnit = this.save.settings.speedUnit === 'mph' ? 'kmh' : 'mph';
+    this.callbacks.onSaveChanged({ ...this.save });
+    this.emitHud();
+  }
+
+  public toggleMute(): void {
+    this.save.settings.muted = !this.save.settings.muted;
+    this.audio.setVolumes(
+      this.save.settings.masterVolume,
+      this.save.settings.sfxVolume,
+      this.save.settings.musicVolume,
+      this.save.settings.muted
+    );
+    this.callbacks.onSaveChanged({ ...this.save });
+    this.emitHud();
+  }
+
+  public setTimeOfDay(tod: TimeOfDay): void {
+    this.save.settings.timeOfDay = tod;
+    this.renderer.setTimeOfDay(tod);
+    this.city.setTimeOfDay(tod);
+    this.callbacks.onSaveChanged({ ...this.save });
+    this.emitHud();
+  }
+
+  public resetPlayerVehicle(): void {
+    resetVehicleToSafe(this.player);
+    this.emitHud();
+  }
+
+  private pushPopup(label: string, value: string | undefined, color: string): void {
+    this.popups.push({
+      id: this.popupSeq++,
+      label,
+      value,
+      color,
+      age: 0,
+      ttl: 1.9,
+    });
+    if (this.popups.length > 5) this.popups.shift();
+  }
+
+  private clearModeActors(): void {
+    this.streetRace = null;
+    this.takeover = null;
+    this.dragRace = null;
+    this.driftPro = null;
+    this.linkup = null;
+    this.hotPursuit = null;
+    this.lockdown = null;
+    this.spikeHazards = [];
+    this.roadblocks = [];
+    this.city.checkpointArch.visible = false;
+    this.city.lockdownDome.visible = false;
+    this.extractionTruckMesh.visible = false;
+    this.city.lockupMeshes.forEach((m) => (m.visible = false));
+
+    for (const [, bundle] of this.racerMeshes) {
+      this.renderer.scene.remove(bundle.group);
+    }
+    this.racerMeshes.clear();
+
+    // Restore smashed world props on new event
+    for (const act of this.world.activities) {
+      if (act.kind === 'billboard' || act.kind === 'crate') {
+        act.smashed = false;
+        const m = this.city.smashMeshes.get(act.id);
+        if (m) m.visible = true;
+      }
+    }
+  }
+
+  private spawnRacerMeshes(racers: RacerAiState[]): void {
+    for (const r of racers) {
+      const spec = getVehicleSpec(r.vehicle.specId);
+      const cust = createDefaultCustomization(spec);
+      cust.primaryColor = r.color;
+      cust.accentColor = r.accentColor;
+      const bundle = buildVehicleMesh(spec, cust, { maxAnisotropy: 2 });
+      this.renderer.scene.add(bundle.group);
+      this.racerMeshes.set(r.id, bundle);
+    }
+  }
+
+  public startFreeRoam(): void {
+    this.audio.unlock();
+    this.clearModeActors();
+    this.mode = 'freeRoam';
+    this.renderer.setTimeOfDay(this.save.settings.timeOfDay);
+    this.city.setTimeOfDay(this.save.settings.timeOfDay);
+    this.player.hp = this.player.maxHp;
+    this.player.puncturedTimer = 0;
+    this.player.empSlowTimer = 0;
+    this.setPhase('playing');
+    this.pushPopup('FREE ROAM', 'BAYSHORE', '#f5d000');
+  }
+
+  public startMode(
+    mode: GameModeId,
+    options: {
+      courseId?: string;
+      sideBetRival?: string | null;
+      sideBetAmount?: number;
+      hotPursuitRole?: HotPursuitRole;
+    } = {}
+  ): void {
+    this.audio.unlock();
+    this.clearModeActors();
+    this.mode = mode;
+    this.techSlots = createPursuitTechSlots();
+    this.player.hp = this.player.maxHp;
+    this.player.puncturedTimer = 0;
+    this.player.empSlowTimer = 0;
+    this.player.vx = 0;
+    this.player.vz = 0;
+    this.player.speed = 0;
+
+    if (mode === 'freeRoam') {
+      this.startFreeRoam();
+      return;
+    }
+
+    if (mode === 'streetRace') {
+      const course = this.world.courses[options.courseId ?? 'street_circuit'];
+      this.streetRace = createStreetRace(
+        course,
+        options.sideBetRival ?? null,
+        options.sideBetAmount ?? 0,
+        4
+      );
+      const wp0 = course.waypoints[0];
+      const wp1 = course.waypoints[1] ?? wp0;
+      const h = Math.atan2(-(wp1.x - wp0.x), -(wp1.z - wp0.z));
+      this.placePlayer(wp0.x, wp0.z, h);
+      this.spawnRacerMeshes(this.streetRace.racers);
+      this.pushPopup('STREET RACE', course.name, '#f5d000');
+    } else if (mode === 'takeover') {
+      const course = this.world.courses.takeover_docks;
+      this.takeover = createTakeover(course);
+      this.placePlayer(600, 580, 0);
+      this.pushPopup('TAKEOVER', 'CHAIN DRIFTS & SMASH', '#ff5f00');
+    } else if (mode === 'dragRace') {
+      const course = this.world.courses[options.courseId ?? 'drag_quarter'];
+      this.dragRace = createDragRace(course);
+      const start = course.waypoints[0];
+      this.placePlayer(start.x, start.z, 0);
+      this.pushPopup('DRAG RACE', 'HIT GREEN LAUNCH', '#00f0ff');
+    } else if (mode === 'driftPro') {
+      const course = this.world.courses.drift_hills;
+      this.driftPro = createDriftPro(course);
+      const wp0 = course.waypoints[0];
+      const wp1 = course.waypoints[1] ?? wp0;
+      const h = Math.atan2(-(wp1.x - wp0.x), -(wp1.z - wp0.z));
+      this.placePlayer(wp0.x, wp0.z, h);
+      this.spawnRacerMeshes([this.driftPro.paceRival]);
+      this.pushPopup('DRIFT PRO', 'TANDEM TOUGE', '#ff2e93');
+    } else if (mode === 'linkup') {
+      const course = this.world.courses.linkup_chaos;
+      this.linkup = createLinkup(course);
+      this.placePlayer(600, 580, 0);
+      addHeat(this.pursuit, 110);
+      this.pursuit.fsm = 'pursuit';
+      this.syncCopCount();
+      this.pushPopup('LINKUP RIOT', '3 ROUNDS · HEAT RISING', '#ff5f00');
+    } else if (mode === 'hotPursuit') {
+      const role = options.hotPursuitRole ?? this.save.hotPursuitRole;
+      this.save.hotPursuitRole = role;
+      const course = this.world.courses.hot_pursuit;
+      this.hotPursuit = createHotPursuit(course, role);
+      const wp0 = course.waypoints[0];
+      const wp1 = course.waypoints[1] ?? wp0;
+      const h = Math.atan2(-(wp1.x - wp0.x), -(wp1.z - wp0.z));
+      this.placePlayer(wp0.x, wp0.z, h);
+      if (role === 'cop') {
+        this.spawnRacerMeshes(this.hotPursuit.racers);
+        this.pushPopup('HOT PURSUIT', 'COP INTERCEPTOR', '#00f0ff');
+      } else {
+        addHeat(this.pursuit, 210);
+        this.pursuit.fsm = 'pursuit';
+        this.syncCopCount();
+        this.pushPopup('HOT PURSUIT', 'EVADE & FINISH', '#ff2e93');
+      }
+    } else if (mode === 'lockdown') {
+      this.lockdown = createLockdown(this.world.lockups, this.world.extractionRoute);
+      this.placePlayer(0, 140, 0);
+      this.renderer.setTimeOfDay('blackout');
+      this.city.setTimeOfDay('blackout');
+      this.city.lockdownDome.visible = true;
+      this.extractionTruckMesh.visible = true;
+      this.city.lockupMeshes.forEach((m) => (m.visible = true));
+      this.spawnRacerMeshes(this.lockdown.rivalCrews);
+      addHeat(this.pursuit, 160);
+      this.pursuit.fsm = 'pursuit';
+      this.syncCopCount();
+      this.pushPopup('LOCKDOWN', 'RAID LOCKUPS & EXTRACT', '#ff1f5a');
+    }
+
+    this.setPhase('playing');
+  }
+
+  public placePlayer(x: number, z: number, heading: number): void {
+    this.player.x = x;
+    this.player.z = z;
+    this.player.y = 0;
+    this.player.heading = heading;
+    this.player.vx = 0;
+    this.player.vy = 0;
+    this.player.vz = 0;
+    this.player.speed = 0;
+    this.player.lastSafeX = x;
+    this.player.lastSafeZ = z;
+    this.player.lastSafeHeading = heading;
+  }
+
+  public restartCurrentEvent(): void {
+    if (this.mode === 'freeRoam') {
+      this.startFreeRoam();
+    } else {
+      this.startMode(this.mode, {
+        hotPursuitRole: this.hotPursuit?.role ?? this.save.hotPursuitRole,
+      });
+    }
+  }
+
+  private syncCopCount(): void {
+    const desired = getDesiredCopMix(this.pursuit.heat);
+    while (this.cops.length < desired.length) {
+      const idx = this.cops.length;
+      const type = desired[idx];
+      const ang = this.player.heading + Math.PI + (idx - 1) * 0.55;
+      const spawnDist = this.pursuit.heat === 0 ? 220 : 120;
+      const cop = spawnCopUnit(
+        `cop_${idx}`,
+        type,
+        this.player.x - Math.sin(ang) * spawnDist,
+        this.player.z - Math.cos(ang) * spawnDist,
+        this.player.heading
+      );
+      this.cops.push(cop);
+      const spec = getVehicleSpec(cop.vehicle.specId);
+      const cust = createDefaultCustomization(spec);
+      cust.primaryColor = type === 'rhino' ? '#0f172a' : type === 'undercover' ? '#1e293b' : '#111827';
+      cust.accentColor = '#f8fafc';
+      cust.spoiler = type === 'undercover' ? 'gt' : 'none';
+      const mesh = buildVehicleMesh(spec, cust, { isCop: true, maxAnisotropy: 2 });
+      this.renderer.scene.add(mesh.group);
+      this.copMeshes.set(cop.id, mesh);
+    }
+  }
+
+  private readCombinedInput(): InputState {
+    const inp = createEmptyInput();
+    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) inp.throttle = 1;
+    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) inp.brake = 1;
+    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) inp.steer -= 1;
+    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) inp.steer += 1;
+    if (this.keys.has('Space')) inp.handbrake = true;
+    if (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) inp.nitrous = true;
+
+    // Standard Gamepad API polling
+    const pads = typeof navigator !== 'undefined' && navigator.getGamepads ? navigator.getGamepads() : [];
+    const pad = pads?.[0];
+    if (pad) {
+      const rt = pad.buttons[7]?.value ?? 0;
+      const lt = pad.buttons[6]?.value ?? 0;
+      const lx = Math.abs(pad.axes[0] ?? 0) > 0.14 ? (pad.axes[0] ?? 0) : 0;
+      if (rt > 0.05) inp.throttle = Math.max(inp.throttle, rt);
+      if (lt > 0.05) inp.brake = Math.max(inp.brake, lt);
+      if (Math.abs(lx) > 0.14) inp.steer = lx;
+      if (pad.buttons[0]?.pressed) inp.handbrake = true;
+      if (pad.buttons[1]?.pressed) this.edgeBurst = true;
+      if (pad.buttons[5]?.pressed) this.edgeShiftUp = true;
+      if (pad.buttons[4]?.pressed) inp.nitrous = true;
+    }
+
+    // Touch controls overlay merge
+    if (this.touchInput.throttle) inp.throttle = Math.max(inp.throttle, this.touchInput.throttle);
+    if (this.touchInput.brake) inp.brake = Math.max(inp.brake, this.touchInput.brake);
+    if (this.touchInput.steer) inp.steer = this.touchInput.steer;
+    if (this.touchInput.handbrake) inp.handbrake = true;
+    if (this.touchInput.nitrous) inp.nitrous = true;
+
+    // Consume one-shot edge triggers
+    inp.burstJustPressed = this.edgeBurst;
+    inp.shiftUpJustPressed = this.edgeShiftUp;
+    inp.shiftDownJustPressed = this.edgeShiftDown;
+    inp.resetJustPressed = this.edgeReset;
+    inp.techJustPressed = {
+      spikeStrip: this.edgeSpike,
+      emp: this.edgeEmp,
+      esf: this.edgeEsf,
+    };
+
+    this.edgeBurst = false;
+    this.edgeShiftUp = false;
+    this.edgeShiftDown = false;
+    this.edgeReset = false;
+    this.edgeSpike = false;
+    this.edgeEmp = false;
+    this.edgeEsf = false;
+
+    return inp;
+  }
+
+  private finishMode(summary: ModeResultSummary): void {
+    const mult = heatMultiplier(this.pursuit.heat);
+    const totalCash = Math.round(summary.cashEarned * (summary.mode === 'lockdown' ? 1 : mult));
+    summary.cashEarned = totalCash;
+
+    if (summary.won) {
+      if (summary.mode === 'lockdown') {
+        bankSessionCash(this.save, totalCash);
+        incrementContract(this.save, 'lockdownExtracts', 1);
+        if (summary.extractedRideId && !this.save.ownedVehicleIds.includes(summary.extractedRideId)) {
+          this.save.ownedVehicleIds.push(summary.extractedRideId);
+        }
+      } else {
+        this.save.unbankedCash += totalCash;
+        incrementContract(this.save, 'racesWon', 1);
+      }
+      if (summary.score !== undefined) {
+        const prev = this.save.bestScores[summary.mode] ?? 0;
+        if (summary.score > prev) this.save.bestScores[summary.mode] = summary.score;
+        summary.bestScore = Math.max(prev, summary.score);
+      }
+      advanceCalendarDay(this.save, this.save.weekDay === 7);
+    } else {
+      if (summary.mode === 'lockdown') {
+        forfeitSessionCash(this.save);
+      } else {
+        this.save.unbankedCash += Math.round(totalCash * 0.5);
+      }
+    }
+
+    addSpeedPassXp(this.save, summary.xpEarned);
+    addHeat(this.pursuit, summary.heatDelta);
+    this.syncCopCount();
+    this.audio.playBeep(summary.won ? 880 : 220, 0.25);
+
+    this.lastResult = summary;
+    this.callbacks.onSaveChanged({ ...this.save });
+    this.setPhase('result');
+    this.callbacks.onResult(summary);
+  }
+
+  private stepSimulation(dt: number): void {
+    this.simTime += dt;
+
+    // Popups lifetime update
+    for (let i = this.popups.length - 1; i >= 0; i--) {
+      this.popups[i].age += dt;
+      if (this.popups[i].age >= this.popups[i].ttl) this.popups.splice(i, 1);
+    }
+
+    // Ambient traffic runs on title + playing
+    stepTrafficCars(this.traffic, this.world, dt);
+
+    if (this.phase !== 'playing') {
+      this.audio.updateDriving(0.14, 0, false, this.getPlayerCust().exhaust, false, false, false, this.simTime);
+      return;
+    }
+
+    if (this.hitstopTimer > 0) {
+      this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
+      return;
+    }
+
+    const input = this.readCombinedInput();
+    const spec = getVehicleSpec(this.save.selectedVehicleId);
+    const cust = this.getPlayerCust();
+    const stats = computeEffectiveStats(spec, cust);
+    const driftPro = cust.upgrades.tires === 'driftPro';
+
+    // Step player vehicle physics
+    const physEv = stepVehiclePhysics(this.player, spec, stats, input, this.world, dt, driftPro, true);
+
+    if (physEv.triggeredBurstTier !== 0 && physEv.burstLabel) {
+      const bTier: 1 | 2 | 3 = physEv.triggeredBurstTier;
+      this.renderer.addShake(0.32 + bTier * 0.14);
+      this.audio.playBurstChime(bTier, cust.chimePack);
+      this.vfx.emitBurstShockwave(this.player.x, this.player.y, this.player.z, bTier, this.save.settings.cloakedTags);
+      this.pushPopup(physEv.burstLabel, `+${bTier * 15} MPH`, bTier === 3 ? '#00f0ff' : bTier === 2 ? '#ff5f00' : '#f5d000');
+    }
+    if (physEv.wallImpact > 16) {
+      this.renderer.addShake(Math.min(0.65, physEv.wallImpact * 0.02));
+      this.audio.playCrash(Math.min(1, physEv.wallImpact / 40));
+      this.vfx.emitImpactSparks(this.player.x, this.player.y, this.player.z, 12);
+      this.hitstopTimer = 0.035;
+    }
+    if (physEv.bigAirLanded > 0) {
+      this.pushPopup('BIG AIR!', `${physEv.bigAirLanded.toFixed(1)}s`, '#00f0ff');
+      if (this.takeover) awardTakeoverPoints(this.takeover, Math.round(physEv.bigAirLanded * 1600), 1);
+      if (this.linkup) recordLinkupJump(this.linkup, physEv.bigAirLanded);
+    }
+    if (physEv.driftEndedDistance > 0) {
+      this.pushPopup('DRIFT CHAIN', `${Math.round(physEv.driftEndedDistance)}m`, '#ff2e93');
+      incrementContract(this.save, 'drifts', 1);
+    }
+
+    // Pursuit Tech actions
+    stepPursuitTechCooldowns(this.techSlots, dt);
+    const activeTargets: VehicleState[] = [
+      ...this.cops.map((c) => c.vehicle),
+      ...(this.hotPursuit?.racers.map((r) => r.vehicle) ?? []),
+      ...(this.streetRace?.racers.map((r) => r.vehicle) ?? []),
+    ];
+
+    if (input.techJustPressed.spikeStrip) {
+      const strip = deploySpikeStrip(this.player, this.techSlots[0], this.spikeHazards, this.seq++);
+      if (strip) {
+        this.pushPopup('SPIKE STRIP', 'DEPLOYED', '#f5d000');
+        this.audio.playBeep(520, 0.08);
+      }
+    }
+    if (input.techJustPressed.esf) {
+      if (activateEsfShield(this.player, this.techSlots[2])) {
+        this.pushPopup('ESF SHIELD', 'IMMUNE TO SPIKES', '#00f0ff');
+        this.audio.playEmpPulse();
+      }
+    }
+    const empRes = stepEmpLock(this.player, this.techSlots[1], input.techJustPressed.emp, activeTargets, dt);
+    if (empRes.fired && empRes.hitTarget) {
+      this.pushPopup('EMP HIT', 'TARGET SLOWED', '#00f0ff');
+      this.audio.playEmpPulse();
+      this.vfx.emitBurstShockwave(empRes.hitTarget.x, empRes.hitTarget.y, empRes.hitTarget.z, 3, false);
+    }
+
+    // Spike strip hits across all vehicles
+    const spikeHits = stepSpikeStrips(this.spikeHazards, [this.player, ...activeTargets], dt);
+    for (const sh of spikeHits) {
+      if (sh.vehicle.id === 'player') {
+        this.pushPopup(sh.blockedByEsf ? 'ESF BLOCKED' : 'TIRES PUNCTURED!', sh.blockedByEsf ? 'SPIKE IMMUNE' : 'REPAIR AT GAS', sh.blockedByEsf ? '#00f0ff' : '#ff1f5a');
+      } else {
+        this.pushPopup('SPIKE HIT!', '+TAKEDOWN DMG', '#f5d000');
+      }
+    }
+
+    // World activities: near-miss, drafting, smashables, speed traps, gas stations, safehouses
+    this.stepWorldInteractions(dt, stats.burstGainMult);
+
+    // Police AI & Heat 1-5 FSM (skipped in Cop role)
+    if (this.hotPursuit?.role !== 'cop') {
+      const pOut = stepPursuitSystem(
+        this.pursuit,
+        this.cops,
+        this.player,
+        this.world,
+        this.spikeHazards,
+        this.roadblocks,
+        dt,
+        this.seq++,
+        this.mode === 'lockdown' || this.mode === 'hotPursuit'
+      );
+      if (pOut.evadedBonus > 0) {
+        this.save.unbankedCash += pOut.evadedBonus;
+        incrementContract(this.save, 'pursuitsEvaded', 1);
+        this.pushPopup('ESCAPED!', `+$${pOut.evadedBonus.toLocaleString()}`, '#10b981');
+        this.audio.playBeep(880, 0.22);
+      }
+      if (pOut.busted) {
+        const lost = forfeitSessionCash(this.save);
+        this.finishMode({
+          mode: this.mode,
+          title: 'BUSTED',
+          won: false,
+          reason: lost > 0 ? `Lost $${lost.toLocaleString()} unbanked session cash.` : 'Pinned by BPD task force.',
+          cashEarned: 0,
+          xpEarned: 120,
+          heatDelta: 0,
+          timeSec: this.simTime,
+        });
+        return;
+      }
+      this.syncCopCount();
+    }
+
+    // Active Game Mode Step
+    if (this.streetRace) {
+      for (const r of this.streetRace.racers) {
+        stepRacerAi(r, this.streetRace.course.waypoints, !this.streetRace.course.isSprint, this.player, this.world, dt);
+        resolveVehicleToVehicleCollision(this.player, r.vehicle, 1.4, 1.4);
+      }
+      const srEv = stepStreetRace(this.streetRace, this.player, dt);
+      if (srEv.checkpointHit) this.audio.playBeep(740, 0.08);
+      if (srEv.completed && this.streetRace.result) {
+        this.finishMode(this.streetRace.result);
+        return;
+      }
+    } else if (this.takeover) {
+      if (stepTakeover(this.takeover, this.player, dt) && this.takeover.result) {
+        this.finishMode(this.takeover.result);
+        return;
+      }
+    } else if (this.dragRace) {
+      if (stepDragRace(this.dragRace, this.player, input, dt) && this.dragRace.result) {
+        this.finishMode(this.dragRace.result);
+        return;
+      }
+    } else if (this.driftPro) {
+      stepRacerAi(this.driftPro.paceRival, this.driftPro.course.waypoints, false, this.player, this.world, dt);
+      if (stepDriftPro(this.driftPro, this.player, dt) && this.driftPro.result) {
+        this.finishMode(this.driftPro.result);
+        return;
+      }
+    } else if (this.linkup) {
+      const luEv = stepLinkup(this.linkup, this.player, dt);
+      if (luEv.roundCleared) {
+        this.pushPopup('ROUND CLEARED!', `HEAT UP`, '#f5d000');
+        addHeat(this.pursuit, 95);
+        this.syncCopCount();
+      }
+      if (luEv.completed && this.linkup.result) {
+        this.finishMode(this.linkup.result);
+        return;
+      }
+    } else if (this.hotPursuit) {
+      for (const r of this.hotPursuit.racers) {
+        stepRacerAi(r, this.hotPursuit.course.waypoints, false, this.player, this.world, dt);
+        const impact = resolveVehicleToVehicleCollision(this.player, r.vehicle, 1.5, 1.4);
+        if (impact > 10 && this.hotPursuit.role === 'cop') {
+          r.vehicle.hp = Math.max(0, r.vehicle.hp - impact * 0.9);
+          this.pushPopup('RAM HIT!', `-${Math.round(impact * 0.9)} HP`, '#00f0ff');
+        }
+      }
+      const hpEv = stepHotPursuit(this.hotPursuit, this.player, dt);
+      if (hpEv.checkpointHit) this.audio.playBeep(740, 0.08);
+      if (hpEv.completed && this.hotPursuit.result) {
+        this.finishMode(this.hotPursuit.result);
+        return;
+      }
+    } else if (this.lockdown) {
+      for (const crew of this.lockdown.rivalCrews) {
+        stepRacerAi(crew, this.world.extractionRoute, true, this.player, this.world, dt);
+        resolveVehicleToVehicleCollision(this.player, crew.vehicle, 1.5, 1.5);
+      }
+      const ldEv = stepLockdown(
+        this.lockdown,
+        this.player,
+        spec.isBike,
+        this.save.bankedCash + this.save.unbankedCash,
+        this.world.extractionRoute,
+        dt
+      );
+      if (ldEv.openedLockup) {
+        const ride = getVehicleSpec(ldEv.openedLockup.hotRideId);
+        this.pushPopup('LOCKUP RAIDED!', ride.name, '#10b981');
+        this.audio.playBurstChime(3, 'synth');
+      }
+      if (ldEv.empBlastDetonated) {
+        this.renderer.addShake(0.8);
+        this.audio.playEmpPulse();
+        this.pushPopup('EMP BLAST!', 'TRUCK DEPARTED', '#ff1f5a');
+      }
+      if (ldEv.deniedVaultFee) {
+        this.pushPopup('LOCKED VAULT', `NEED $${ldEv.deniedVaultFee.entryFee.toLocaleString()} OR BIKE`, '#ff5f00');
+      }
+      if ((ldEv.extracted || ldEv.failed) && this.lockdown.result) {
+        this.finishMode(this.lockdown.result);
+        return;
+      }
+    }
+
+    // Vehicle collision vs cops
+    for (const cop of this.cops) {
+      if (cop.disabledTimer > 0) continue;
+      const hit = resolveVehicleToVehicleCollision(this.player, cop.vehicle, 1.45, 1.5);
+      if (hit > 12) {
+        this.renderer.addShake(Math.min(0.6, hit * 0.025));
+        this.audio.playCrash(Math.min(1, hit / 35));
+        this.vfx.emitImpactSparks(this.player.x, this.player.y, this.player.z, 10);
+        if (this.player.esfActiveTimer > 0) {
+          cop.vehicle.hp = Math.max(0, cop.vehicle.hp - 40);
+          this.pushPopup('ESF RAM!', 'CRITICAL HIT', '#00f0ff');
+        }
+      }
+    }
+
+    // Audio continuous update
+    this.audio.updateDriving(
+      this.player.rpm,
+      this.player.speed,
+      this.player.drifting,
+      cust.exhaust,
+      this.player.exhaustPop > 0,
+      this.pursuit.fsm === 'pursuit',
+      true,
+      this.simTime
+    );
+  }
+
+  private stepWorldInteractions(dt: number, burstMult: number): void {
+    // Near-miss & traffic collision check
+    for (const car of this.traffic) {
+      const dist = Math.hypot(car.x - this.player.x, car.z - this.player.z);
+      if (dist < 3.0) {
+        const push = (3.2 - dist) * 0.9;
+        const dx = (this.player.x - car.x) / Math.max(0.1, dist);
+        const dz = (this.player.z - car.z) / Math.max(0.1, dist);
+        this.player.x += dx * push;
+        this.player.z += dz * push;
+        this.player.vx *= 0.72;
+        this.player.vz *= 0.72;
+        this.player.hp = Math.max(0, this.player.hp - 8);
+        this.renderer.addShake(0.42);
+        this.audio.playCrash(0.75);
+        this.vfx.emitImpactSparks(this.player.x, this.player.y, this.player.z, 10);
+      } else if (dist < 6.4 && car.nearMissCooldown <= 0 && Math.abs(this.player.speed) > 22) {
+        car.nearMissCooldown = 2.5;
+        addBurstCharge(this.player.nitrous, 34, 'nearMiss', burstMult);
+        this.pushPopup('NEAR MISS', '+BURST', '#f5d000');
+        incrementContract(this.save, 'nearMisses', 1);
+      }
+    }
+
+    // Drafting behind racers
+    const checkDraftList = this.streetRace?.racers ?? this.hotPursuit?.racers ?? [];
+    for (const r of checkDraftList) {
+      const dx = r.vehicle.x - this.player.x;
+      const dz = r.vehicle.z - this.player.z;
+      const d = Math.hypot(dx, dz);
+      if (d > 6 && d < 32 && Math.abs(this.player.speed) > 22) {
+        const fx = -Math.sin(this.player.heading);
+        const fz = -Math.cos(this.player.heading);
+        const dot = (dx / d) * fx + (dz / d) * fz;
+        if (dot > 0.9) this.player.nitrous.draftTimer = 0.4;
+      }
+    }
+
+    // World activities
+    for (const act of this.world.activities) {
+      const d = Math.hypot(act.x - this.player.x, act.z - this.player.z);
+      if (act.kind === 'gasStation' && d < act.radius) {
+        if (this.player.hp < this.player.maxHp || this.player.puncturedTimer > 0) {
+          this.player.hp = this.player.maxHp;
+          this.player.puncturedTimer = 0;
+          this.player.empSlowTimer = 0;
+          this.pushPopup('REPAIRED', 'FULL HP & TIRES', '#10b981');
+          this.audio.playBeep(660, 0.14);
+        }
+        if (this.pursuit.fsm === 'cooldown' && !this.pursuit.gasStationUsedThisCooldown.includes(act.id)) {
+          this.pursuit.gasStationUsedThisCooldown.push(act.id);
+          this.pursuit.cooldownTimer += this.pursuit.cooldownDuration * 0.4;
+          this.pushPopup('COOLING DOWN', '-40% TIMER', '#00f0ff');
+        }
+      } else if (act.kind === 'safehouse' && d < act.radius && this.pursuit.fsm !== 'pursuit' && this.save.unbankedCash > 0) {
+        const banked = bankSessionCash(this.save, 0);
+        this.pushPopup('CASH BANKED!', `+$${banked.toLocaleString()}`, '#10b981');
+        this.audio.playBurstChime(2, 'arcade');
+        this.callbacks.onSaveChanged({ ...this.save });
+      } else if ((act.kind === 'billboard' || act.kind === 'crate') && !act.smashed && d < act.radius + 1.8) {
+        act.smashed = true;
+        const m = this.city.smashMeshes.get(act.id);
+        if (m) m.visible = false;
+        addBurstCharge(this.player.nitrous, 52, 'smash', burstMult);
+        this.save.unbankedCash += 500;
+        addHeat(this.pursuit, 12);
+        this.renderer.addShake(0.28);
+        this.audio.playCrash(0.55);
+        this.vfx.emitImpactSparks(act.x, 1.2, act.z, 18);
+        this.pushPopup('SMASHED!', '+$500', '#ff2e93');
+        incrementContract(this.save, 'smashables', 1);
+        if (this.takeover) awardTakeoverPoints(this.takeover, 1500, 1);
+        if (this.linkup) recordLinkupSmash(this.linkup);
+      } else if (act.kind === 'speedTrap' && d < act.radius && Math.abs(this.player.speed) > 25) {
+        const last = this.lastSpeedTrapHit[act.id] ?? 0;
+        if (this.simTime - last > 8) {
+          this.lastSpeedTrapHit[act.id] = this.simTime;
+          const mph = Math.round(Math.abs(this.player.speed) * 2.237);
+          const cash = mph * 12;
+          this.save.unbankedCash += cash;
+          this.pushPopup('SPEED TRAP', `${mph} MPH · +$${cash}`, '#ff5f00');
+          this.audio.playBeep(920, 0.12);
+        }
+      }
+    }
+
+    void dt;
+  }
+
+  private getPlayerCust(): VehicleCustomization {
+    const spec = getVehicleSpec(this.save.selectedVehicleId);
+    return this.save.customizations[spec.id] ?? createDefaultCustomization(spec);
+  }
+
+  private syncSceneTransforms(dt: number): void {
+    // Player vehicle mesh
+    this.syncBundle(this.playerMesh, this.player, true);
+
+    // Traffic meshes
+    for (let i = 0; i < this.traffic.length; i++) {
+      const car = this.traffic[i];
+      const mesh = this.trafficMeshes[i];
+      mesh.position.set(car.x, car.y, car.z);
+      mesh.rotation.y = car.heading;
+    }
+
+    // Cop meshes
+    for (const cop of this.cops) {
+      const bundle = this.copMeshes.get(cop.id);
+      if (!bundle) continue;
+      this.syncBundle(bundle, cop.vehicle, false);
+      if (bundle.lightbarRed && bundle.lightbarBlue) {
+        const flash = Math.floor(this.simTime * 8) % 2 === 0;
+        (bundle.lightbarRed.material as THREE.MeshStandardMaterial).emissiveIntensity = flash ? 4.2 : 0.4;
+        (bundle.lightbarBlue.material as THREE.MeshStandardMaterial).emissiveIntensity = flash ? 0.4 : 4.2;
+      }
+    }
+
+    // Event AI racer meshes
+    const eventRacers =
+      this.streetRace?.racers ??
+      (this.driftPro ? [this.driftPro.paceRival] : null) ??
+      this.hotPursuit?.racers ??
+      this.lockdown?.rivalCrews ??
+      [];
+    for (const r of eventRacers) {
+      const bundle = this.racerMeshes.get(r.id);
+      if (bundle) this.syncBundle(bundle, r.vehicle, false);
+    }
+
+    // Active checkpoint arch
+    let cpTarget: { x: number; z: number } | null = null;
+    if (this.streetRace) {
+      cpTarget = this.streetRace.course.waypoints[this.streetRace.playerWaypoint % this.streetRace.course.waypoints.length];
+    } else if (this.driftPro) {
+      cpTarget = this.driftPro.course.waypoints[this.driftPro.currentWaypoint % this.driftPro.course.waypoints.length];
+    } else if (this.hotPursuit && this.hotPursuit.role === 'racer') {
+      cpTarget = this.hotPursuit.course.waypoints[this.hotPursuit.playerWaypoint % this.hotPursuit.course.waypoints.length];
+    } else if (this.dragRace) {
+      cpTarget = this.dragRace.course.waypoints[1];
+    }
+    if (cpTarget) {
+      this.city.checkpointArch.visible = true;
+      this.city.checkpointArch.position.set(cpTarget.x, 0, cpTarget.z);
+    } else {
+      this.city.checkpointArch.visible = false;
+    }
+
+    // Lockdown dome & Extraction Truck
+    if (this.lockdown) {
+      this.city.lockdownDome.visible = true;
+      this.city.lockdownDome.position.set(this.lockdown.zoneCenter.x, 120, this.lockdown.zoneCenter.z);
+      this.city.lockdownDome.scale.set(this.lockdown.zoneRadius, 1, this.lockdown.zoneRadius);
+      this.extractionTruckMesh.visible = true;
+      this.extractionTruckMesh.position.set(this.lockdown.extractionTruckPos.x, 0, this.lockdown.extractionTruckPos.z);
+      this.extractionTruckMesh.rotation.y = this.lockdown.extractionTruckHeading;
+    }
+
+    // Spike strip hazard visual pool
+    while (this.city.spikePool.children.length > this.spikeHazards.length) {
+      this.city.spikePool.remove(this.city.spikePool.children[0]);
+    }
+    while (this.city.spikePool.children.length < this.spikeHazards.length) {
+      const m = new THREE.Mesh(
+        new THREE.BoxGeometry(7.2, 0.25, 1.1),
+        new THREE.MeshBasicMaterial({ color: '#ff1f5a' })
+      );
+      this.city.spikePool.add(m);
+    }
+    this.spikeHazards.forEach((h, i) => {
+      const m = this.city.spikePool.children[i];
+      m.position.set(h.x, 0.14, h.z);
+      m.rotation.y = h.heading;
+    });
+
+    // Cel-shaded Driving Effects / Tags VFX
+    const isNight =
+      this.save.settings.timeOfDay === 'night' ||
+      this.save.settings.timeOfDay === 'blackout' ||
+      Boolean(this.lockdown);
+    this.city.updateWater(this.simTime);
+    this.vfx.step(
+      dt,
+      this.player.x,
+      this.player.y,
+      this.player.z,
+      this.player.heading,
+      this.player.drifting,
+      this.player.nitrous.burstActiveTier,
+      this.getPlayerCust().tagPreset,
+      this.save.settings.cloakedTags,
+      isNight,
+      this.renderer.camera.position
+    );
+
+    // Camera choreography
+    this.renderer.updateCamera(
+      this.save.settings.cameraMode,
+      this.player.x,
+      this.player.y,
+      this.player.z,
+      this.player.heading,
+      this.player.speed,
+      this.player.nitrous.burstActiveTimer > 0,
+      this.phase === 'title',
+      this.phase === 'garage',
+      dt
+    );
+  }
+
+  private syncBundle(bundle: VehicleMeshBundle, v: VehicleState, isPlayer: boolean): void {
+    bundle.group.position.set(v.x, v.y, v.z);
+    bundle.group.rotation.y = v.heading;
+    bundle.bodyPivot.rotation.x = v.pitch;
+    bundle.bodyPivot.rotation.z = v.roll;
+    for (const w of bundle.wheels) {
+      w.rotation.x = -v.wheelSpin;
+    }
+    for (const fp of bundle.frontWheelPivots) {
+      fp.rotation.y = -v.steerAngle;
+    }
+    if (bundle.esfDome) {
+      bundle.esfDome.visible = v.esfActiveTimer > 0;
+    }
+    if (isPlayer) {
+      const braking = this.keys.has('KeyS') || this.keys.has('ArrowDown');
+      bundle.taillightMat.emissiveIntensity = braking ? 5.2 : 2.2;
+      const boosting = v.nitrous.burstActiveTimer > 0 || (this.keys.has('ShiftLeft') && v.nitrous.reserve > 2);
+      const isBurst = v.nitrous.burstActiveTimer > 0;
+      const flameColor = isBurst && v.nitrous.burstActiveTier === 3 ? '#38d9ff' : isBurst ? '#ff8822' : '#58a8ff';
+      for (const fl of bundle.exhaustFlames) {
+        fl.visible = boosting;
+        if (boosting) {
+          const flick = 0.72 + Math.random() * 0.65;
+          fl.scale.set(isBurst ? 1.35 : 0.9, isBurst ? 1.35 : 0.9, (isBurst ? 1.85 : 1.0) * flick);
+          (fl.material as THREE.MeshBasicMaterial).color.set(flameColor);
+        }
+      }
+      const tod = this.renderer.currentTimeOfDay;
+      const coneAlpha = tod === 'day' ? 0.0 : tod === 'sunset' ? 0.28 : 0.46;
+      for (const cone of bundle.headlightCones) {
+        cone.visible = coneAlpha > 0.01;
+        (cone.material as THREE.MeshBasicMaterial).opacity = coneAlpha;
+      }
+    }
+  }
+
+  private buildActiveEventHud(): ActiveEventHud | null {
+    if (this.streetRace) return getStreetRaceHud(this.streetRace);
+    if (this.takeover) return getTakeoverHud(this.takeover);
+    if (this.dragRace) return getDragRaceHud(this.dragRace, this.player);
+    if (this.driftPro) return getDriftProHud(this.driftPro);
+    if (this.linkup) return getLinkupHud(this.linkup);
+    if (this.hotPursuit) return getHotPursuitHud(this.hotPursuit);
+    if (this.lockdown) return getLockdownHud(this.lockdown);
+    return null;
+  }
+
+  private emitHud(): void {
+    const spec = getVehicleSpec(this.save.selectedVehicleId);
+    const cust = this.getPlayerCust();
+    const stats = computeEffectiveStats(spec, cust);
+    const speedMps = Math.abs(this.player.speed);
+
+    let nearGasStation: string | null = null;
+    let nearSafehouse: string | null = null;
+    const blips: MinimapBlip[] = [
+      { x: this.player.x, z: this.player.z, heading: this.player.heading, kind: 'player' },
+    ];
+
+    for (const act of this.world.activities) {
+      const d = Math.hypot(act.x - this.player.x, act.z - this.player.z);
+      if (act.kind === 'gasStation') {
+        blips.push({ x: act.x, z: act.z, kind: 'gas' });
+        if (d < act.radius + 8) nearGasStation = act.label;
+      } else if (act.kind === 'safehouse') {
+        blips.push({ x: act.x, z: act.z, kind: 'safehouse' });
+        if (d < act.radius + 10) nearSafehouse = act.label;
+      }
+    }
+
+    for (const cop of this.cops) {
+      blips.push({
+        x: cop.vehicle.x,
+        z: cop.vehicle.z,
+        heading: cop.vehicle.heading,
+        kind: 'cop',
+        alert: cop.seesPlayer,
+      });
+    }
+
+    const racers =
+      this.streetRace?.racers ??
+      (this.driftPro ? [this.driftPro.paceRival] : null) ??
+      this.hotPursuit?.racers ??
+      this.lockdown?.rivalCrews ??
+      [];
+    for (const r of racers) {
+      blips.push({ x: r.vehicle.x, z: r.vehicle.z, kind: 'rival', color: r.color });
+    }
+
+    if (this.lockdown) {
+      for (const l of this.lockdown.lockups) {
+        if (!l.claimed) {
+          blips.push({ x: l.x, z: l.z, kind: l.bikeFreeEntry ? 'lockupFree' : 'lockup' });
+        }
+      }
+      blips.push({ x: this.lockdown.extractionTruckPos.x, z: this.lockdown.extractionTruckPos.z, kind: 'truck' });
+    }
+
+    if (this.streetRace) {
+      const wp = this.streetRace.course.waypoints[this.streetRace.playerWaypoint % this.streetRace.course.waypoints.length];
+      blips.push({ x: wp.x, z: wp.z, kind: 'checkpoint' });
+    }
+
+    const snapshot: HudSnapshot = {
+      phase: this.phase,
+      mode: this.mode,
+      timeOfDay: this.lockdown ? 'blackout' : this.save.settings.timeOfDay,
+      speedKmh: Math.round(speedMps * 3.6),
+      speedMph: Math.round(speedMps * 2.237),
+      rpm: this.player.rpm,
+      gear: this.player.gear,
+      hp: Math.round(this.player.hp),
+      maxHp: Math.round(this.player.maxHp),
+      nitrous: Math.round(this.player.nitrous.standard),
+      burstCharge: Math.round(this.player.nitrous.burstCharge),
+      burstTier: this.player.nitrous.burstTier,
+      burstActiveTier: this.player.nitrous.burstActiveTier,
+      drifting: this.player.drifting,
+      driftAngleDeg: Math.round(this.player.driftAngleDeg),
+      punctured: this.player.puncturedTimer > 0,
+      empGlitch: this.player.empGlitch,
+      esfActive: this.player.esfActiveTimer > 0,
+      heat: this.pursuit.heat,
+      pursuitFsm: this.pursuit.fsm,
+      cooldownProgress: this.pursuit.cooldownDuration > 0 ? Math.min(1, this.pursuit.cooldownTimer / this.pursuit.cooldownDuration) : 0,
+      bustProgress: Math.min(1, this.pursuit.bustTimer / 4.0),
+      chopperSpot: this.pursuit.chopperBeamOnPlayer,
+      bankedCash: this.save.bankedCash,
+      unbankedCash: this.save.unbankedCash,
+      districtName: getDistrictAt(this.player.x, this.player.z).name,
+      playerX: this.player.x,
+      playerZ: this.player.z,
+      playerHeading: this.player.heading,
+      speedUnit: this.save.settings.speedUnit,
+      cameraMode: this.save.settings.cameraMode,
+      cloakedTags: this.save.settings.cloakedTags,
+      tech: this.techSlots.map((s) => ({ ...s })),
+      activeEvent: this.buildActiveEventHud(),
+      popups: [...this.popups],
+      nearGasStation,
+      nearSafehouse,
+      blips,
+      muted: this.save.settings.muted,
+      contextLost: this.renderer.isContextLost(),
+      pi: stats.pi,
+      tier: stats.tier,
+      vehicleName: spec.name,
+      isBike: spec.isBike,
+    };
+
+    this.callbacks.onHudUpdate(snapshot);
+  }
+
+  private scheduleNextFrame(): void {
+    if (this.disposed) return;
+    if (this.renderer.isSoftwareGl) {
+      this.renderer.afterDraw(
+        () => this.tick(),
+        (id) => {
+          this.timerId = id;
+        }
+      );
+    } else {
+      this.rafId = requestAnimationFrame(() => this.tick());
+    }
+  }
+
+  private tick(): void {
+    if (this.disposed) return;
+    const now = performance.now();
+    const rawDt = (now - this.lastTime) / 1000;
+    this.lastTime = now;
+    const dt = Math.min(MAX_FRAME_DT, Math.max(0.001, rawDt));
+
+    // Fixed-timestep 60Hz accumulator
+    this.accumulator += dt;
+    let steps = 0;
+    while (this.accumulator >= FIXED_DT && steps < 4) {
+      this.stepSimulation(FIXED_DT);
+      this.accumulator -= FIXED_DT;
+      steps++;
+    }
+
+    this.syncSceneTransforms(dt);
+    this.renderer.render();
+
+    this.hudEmitTimer += dt;
+    if (this.hudEmitTimer >= 0.09) {
+      this.hudEmitTimer = 0;
+      this.emitHud();
+    }
+
+    this.scheduleNextFrame();
+  }
+
+  public getLastResult(): ModeResultSummary | null {
+    return this.lastResult;
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    cancelAnimationFrame(this.rafId);
+    window.clearTimeout(this.timerId);
+    this.resizeObserver.disconnect();
+    window.removeEventListener('keydown', this.handleKeyDown);
+    window.removeEventListener('keyup', this.handleKeyUp);
+    window.removeEventListener('blur', this.clearInputs);
+    document.removeEventListener('visibilitychange', this.clearInputs);
+    this.audio.dispose();
+    this.renderer.dispose();
+  }
+}

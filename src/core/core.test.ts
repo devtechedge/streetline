@@ -1,0 +1,274 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  VEHICLE_CATALOG,
+  calculatePerformanceIndex,
+  computeEffectiveStats,
+  createDefaultCustomization,
+  decodeBuildCode,
+  encodeBuildCode,
+  getVehicleSpec,
+} from './customize';
+import { addBurstCharge, createInitialNitrousState, getBurstTier, stepNitrous } from './nitrous';
+import { createBayshoreWorld, queryGroundHeight, resolveBuildingCollision } from './world';
+import { createVehicleState, stepVehiclePhysics } from './physics';
+import { createEmptyInput, createInitialPursuitState, heatFromScore, spawnCopUnit, stepPursuitSystem } from './ai';
+import {
+  activateEsfShield,
+  createPursuitTechSlots,
+  deploySpikeStrip,
+  stepSpikeStrips,
+} from './pursuitTech';
+import {
+  addSpeedPassXp,
+  bankSessionCash,
+  claimSpeedPassTier,
+  createDefaultSave,
+  forfeitSessionCash,
+  heatMultiplier,
+  migrateSave,
+} from './economy';
+import { createStreetRace, stepStreetRace } from './modes/streetRace';
+import { awardTakeoverPoints, createTakeover, stepTakeover } from './modes/takeover';
+import { createDragRace, stepDragRace } from './modes/dragRace';
+import { createDriftPro, stepDriftPro } from './modes/driftPro';
+import { createLinkup, recordLinkupJump, recordLinkupSmash, stepLinkup } from './modes/linkup';
+import { createHotPursuit, stepHotPursuit } from './modes/hotPursuit';
+import { createLockdown, stepLockdown } from './modes/lockdown';
+
+test('vehicle catalog has 10 original rides including hero coupe and superbike', () => {
+  assert.equal(VEHICLE_CATALOG.length, 10);
+  const hero = getVehicleSpec('phantom_x05');
+  const bike = getVehicleSpec('apex_r1000');
+  assert.equal(hero.isHotRide, true);
+  assert.equal(bike.isBike, true);
+});
+
+test('build code encodes and decodes cleanly via Base64 round-trip', () => {
+  const spec = getVehicleSpec('phantom_x05');
+  const cust = createDefaultCustomization(spec);
+  cust.primaryColor = '#ff2e93';
+  cust.plateText = 'OVERDRV';
+  cust.driftBias = 82;
+  cust.upgrades.engine = 3;
+  cust.upgrades.tires = 'driftPro';
+  const code = encodeBuildCode(spec.id, cust);
+  assert.ok(code.startsWith('SL1:'));
+  const decoded = decodeBuildCode(code);
+  assert.ok(decoded !== null);
+  assert.equal(decoded.vehicleId, 'phantom_x05');
+  assert.equal(decoded.customization.primaryColor, '#ff2e93');
+  assert.equal(decoded.customization.plateText, 'OVERDRV');
+  assert.equal(decoded.customization.driftBias, 82);
+  assert.equal(decoded.customization.upgrades.engine, 3);
+  assert.equal(decoded.customization.upgrades.tires, 'driftPro');
+});
+
+test('performance index climbs across tiers with upgrades', () => {
+  const spec = getVehicleSpec('solara_sc');
+  const cust = createDefaultCustomization(spec);
+  const stock = calculatePerformanceIndex(spec, cust);
+  cust.upgrades.engine = 4;
+  cust.upgrades.turbo = 4;
+  cust.upgrades.ecu = 4;
+  cust.upgrades.tires = 'grip';
+  const tuned = calculatePerformanceIndex(spec, cust);
+  assert.ok(tuned.pi > stock.pi + 70);
+});
+
+test('dual nitrous 3-tier burst charge and trigger mechanics', () => {
+  const spec = getVehicleSpec('solara_sc');
+  const v = createVehicleState('p', spec, 0, 0, 0);
+  v.nitrous = createInitialNitrousState();
+  addBurstCharge(v.nitrous, 110, 'drift', 1);
+  assert.equal(getBurstTier(v.nitrous.burstCharge), 1);
+  addBurstCharge(v.nitrous, 195, 'bigAir', 1);
+  assert.equal(getBurstTier(v.nitrous.burstCharge), 3);
+
+  const res = stepNitrous(v, true, true, 1 / 60, 1);
+  assert.equal(res.triggeredBurstTier, 3);
+  assert.equal(res.burstLabel, 'BURST T3');
+  assert.ok(v.nitrous.burstActiveTimer > 1);
+  assert.ok(v.vx !== 0 || v.vz !== 0);
+});
+
+test('world road network, ramps, and wall collisions work deterministically', () => {
+  const world = createBayshoreWorld();
+  assert.ok(world.roads.length >= 20);
+  assert.ok(world.ramps.length >= 6);
+  assert.equal(world.lockups.length, 5);
+  assert.equal(world.lockups.filter((l) => l.bikeFreeEntry).length, 3);
+
+  // Center spawn avenue must be unobstructed!
+  const spawnCol = resolveBuildingCollision(world, 0, 0, 2);
+  assert.equal(spawnCol.collided, false);
+
+  // Ramp ground query should elevate smoothly
+  const ramp = world.ramps[0];
+  const mid = queryGroundHeight(world, ramp.x, ramp.z);
+  assert.ok(mid.y > 0.5);
+  assert.ok(mid.onRamp !== null);
+});
+
+test('physics accelerates forward, steers, and bike leans cleanly', () => {
+  const world = createBayshoreWorld();
+  const spec = getVehicleSpec('apex_r1000');
+  const cust = createDefaultCustomization(spec);
+  const stats = computeEffectiveStats(spec, cust);
+  const v = createVehicleState('p', spec, 0, 0, 0);
+
+  const inp = createEmptyInput();
+  inp.throttle = 1;
+  inp.steer = 0.6;
+  for (let i = 0; i < 90; i++) {
+    stepVehiclePhysics(v, spec, stats, inp, world, 1 / 60, false, true);
+  }
+  assert.ok(v.speed > 18);
+  assert.ok(Math.abs(v.roll) > 0.08, 'superbike should lean when steering');
+  assert.ok(v.z < -10, 'heading=0 should drive toward -Z');
+});
+
+test('ESF shield blocks spike strip puncture damage', () => {
+  const spec = getVehicleSpec('solara_sc');
+  const owner = createVehicleState('cop', spec, 0, 0, 0);
+  const target = createVehicleState('racer', spec, 0, 4.2, 0);
+  const slots = createPursuitTechSlots();
+  const hazards: ReturnType<typeof deploySpikeStrip>[] = [];
+  const strip = deploySpikeStrip(owner, slots[0], hazards as never, 1);
+  assert.ok(strip !== null);
+
+  // Activate ESF on target
+  const targetSlots = createPursuitTechSlots();
+  assert.equal(activateEsfShield(target, targetSlots[2]), true);
+  const hits = stepSpikeStrips([strip], [target], 1 / 60);
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].blockedByEsf, true);
+  assert.equal(target.puncturedTimer, 0);
+});
+
+test('police Heat 1-5 FSM transitions and evasion bonus', () => {
+  const world = createBayshoreWorld();
+  const pursuit = createInitialPursuitState();
+  assert.equal(heatFromScore(450), 5);
+  pursuit.heat = 2;
+  pursuit.heatScore = 120;
+  pursuit.fsm = 'pursuit';
+
+  const player = createVehicleState('p', getVehicleSpec('solara_sc'), 0, 0, 0);
+  const farCop = spawnCopUnit('cop_1', 'cruiser', 600, 600, 0);
+  const spikes: never[] = [];
+  const rbs: never[] = [];
+
+  const step1 = stepPursuitSystem(pursuit, [farCop], player, world, spikes, rbs, 0.5, 1, false);
+  assert.equal(step1.fsmChanged, 'cooldown');
+  assert.equal(pursuit.fsm, 'cooldown');
+
+  // Advance past cooldown duration to evade
+  let evadedBonus = 0;
+  for (let i = 0; i < 60; i++) {
+    const out = stepPursuitSystem(pursuit, [farCop], player, world, spikes, rbs, 0.5, i + 2, false);
+    if (out.evadedBonus > 0) evadedBonus = out.evadedBonus;
+  }
+  assert.ok(evadedBonus > 0);
+  assert.equal(pursuit.heat, 0);
+});
+
+test('economy banking, forfeit, Speed Pass, and corrupted save recovery', () => {
+  const save = createDefaultSave();
+  save.unbankedCash = 10000;
+  assert.equal(heatMultiplier(4), 2.0);
+  assert.equal(bankSessionCash(save, 2000), 12000);
+  assert.equal(save.unbankedCash, 0);
+
+  save.unbankedCash = 5000;
+  assert.equal(forfeitSessionCash(save), 5000);
+  assert.equal(save.unbankedCash, 0);
+
+  const xpRes = addSpeedPassXp(save, 1200);
+  assert.equal(xpRes.leveledUp, true);
+  assert.ok(save.speedPassTier >= 3);
+  assert.ok(claimSpeedPassTier(save, 2) > 0);
+
+  const recovered = migrateSave({ bankedCash: -999, ownedVehicleIds: ['invalid'] });
+  assert.ok(recovered.ownedVehicleIds.includes('solara_sc'));
+  assert.equal(recovered.bankedCash, 0);
+});
+
+test('all 7 game mode state machines transition cleanly to results', () => {
+  const world = createBayshoreWorld();
+  const p = createVehicleState('p', getVehicleSpec('apex_r1000'), 0, 0, 0);
+
+  // 1. Street Race
+  const sr = createStreetRace(world.courses.street_sprint, 'Koda V.', 2500, 4);
+  for (const wp of world.courses.street_sprint.waypoints) {
+    p.x = wp.x;
+    p.z = wp.z;
+    stepStreetRace(sr, p, 0.5);
+  }
+  assert.equal(sr.finished, true);
+  assert.ok(sr.result !== null);
+
+  // 2. Takeover
+  const to = createTakeover(world.courses.takeover_docks);
+  awardTakeoverPoints(to, 15000, 2);
+  stepTakeover(to, p, 80);
+  assert.equal(to.finished, true);
+  assert.equal(to.result?.won, true);
+
+  // 3. Drag Race
+  const dr = createDragRace(world.courses.drag_quarter);
+  const inp = createEmptyInput();
+  inp.throttle = 1;
+  stepDragRace(dr, p, inp, 3.0);
+  p.x = world.courses.drag_quarter.waypoints[1].x;
+  p.z = world.courses.drag_quarter.waypoints[1].z;
+  stepDragRace(dr, p, inp, 0.5);
+  assert.equal(dr.finished, true);
+
+  // 4. Drift Pro
+  const dp = createDriftPro(world.courses.drift_hills);
+  dp.pendingPoints = 20000;
+  stepDriftPro(dp, p, 100);
+  assert.equal(dp.finished, true);
+  assert.equal(dp.result?.won, true);
+
+  // 5. Linkup
+  const lu = createLinkup(world.courses.linkup_chaos);
+  for (let i = 0; i < 4; i++) recordLinkupSmash(lu);
+  stepLinkup(lu, p, 0.1);
+  assert.equal(lu.round, 2);
+  recordLinkupJump(lu, 3);
+  stepLinkup(lu, p, 0.1);
+  assert.equal(lu.round, 3);
+  lu.roundProgress = 2600;
+  stepLinkup(lu, p, 0.1);
+  assert.equal(lu.finished, true);
+  assert.equal(lu.result?.won, true);
+
+  // 6. Hot Pursuit (Cop role)
+  const hp = createHotPursuit(world.courses.hot_pursuit, 'cop');
+  for (const r of hp.racers) r.vehicle.hp = 0;
+  stepHotPursuit(hp, p, 0.1);
+  assert.equal(hp.finished, true);
+  assert.equal(hp.result?.won, true);
+
+  // 7. Lockdown Extraction (Superbike opens free vault & extracts!)
+  const ld = createLockdown(world.lockups, world.extractionRoute);
+  const freeLockup = ld.lockups.find((l) => l.bikeFreeEntry)!;
+  p.x = freeLockup.x;
+  p.z = freeLockup.z;
+  const openEv = stepLockdown(ld, p, true, 0, world.extractionRoute, 0.1);
+  assert.ok(openEv.openedLockup !== null);
+  assert.equal(ld.carriedHotRide, freeLockup.hotRideId);
+
+  // Move player onto extraction truck until extracted
+  for (let i = 0; i < 20; i++) {
+    p.x = ld.extractionTruckPos.x;
+    p.z = ld.extractionTruckPos.z;
+    stepLockdown(ld, p, true, 0, world.extractionRoute, 0.25);
+    if (ld.finished) break;
+  }
+  assert.equal(ld.finished, true);
+  assert.equal(ld.result?.won, true);
+  assert.equal(ld.result?.extractedRideId, freeLockup.hotRideId);
+});

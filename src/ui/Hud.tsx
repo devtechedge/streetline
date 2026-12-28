@@ -185,14 +185,14 @@ export function Hud({
 
   return (
     <div className="fixed inset-0 z-10 pointer-events-none select-none overflow-hidden">
-      {/* Big dramatic 3-2-1 race start countdown overlay */}
+      {/* Big dramatic 3-2-1 race start countdown overlay positioned cleanly above car roof */}
       {ev?.countdownSec !== undefined && ev.countdownSec > 0.05 && (
         <div className="absolute inset-0 flex items-center justify-center">
-          <div className="flex flex-col items-center">
+          <div className="-mt-36 flex flex-col items-center">
             <div className="text-7xl md:text-8xl font-black italic tracking-tighter text-[#f5d000] drop-shadow-[0_4px_24px_rgba(245,208,0,0.65)]">
               {Math.ceil(ev.countdownSec)}
             </div>
-            <div className="mt-1 px-3 py-0.5 bg-black/70 text-[11px] font-bold tracking-[0.26em] uppercase text-white">
+            <div className="mt-1 px-3 py-0.5 bg-black/75 text-[11px] font-bold tracking-[0.26em] uppercase text-white">
               {ev.mode === 'dragRace' ? 'HOLD THROTTLE IN GREEN' : 'GET READY'}
             </div>
           </div>
@@ -234,6 +234,11 @@ export function Hud({
         </div>
       )}
 
+      {/* Subtle top-left corner readability scrim for bright downtown facades */}
+      <div
+        className="fixed top-0 left-0 w-[340px] h-[140px] pointer-events-none"
+        style={{ background: 'radial-gradient(ellipse at top left, rgba(8,10,15,0.62) 0%, rgba(8,10,15,0) 72%)' }}
+      />
       {/* TOP LEFT: Heat 1-5, Cash, District & Pursuit Bar */}
       <div className="fixed top-4 left-4 flex flex-col gap-1.5 max-w-[290px]">
         <div className="flex items-center gap-3 font-telemetry hud-text-stroke">

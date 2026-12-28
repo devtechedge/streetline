@@ -7,13 +7,17 @@ import {
   createBillboardTexture,
   createBuildingFacadeTextures,
   createCrosswalkTexture,
+  createFoliageTexture,
   createHighwaySignTexture,
   createLightPoolTexture,
+  createManholeTexture,
   createPalmFrondTexture,
   createRoadArrowTexture,
+  createRooftopSignTexture,
   createSidewalkPBRTextures,
   createStorefrontLobbyTexture,
 } from './proceduralTextures';
+import { buildTrafficMesh } from './carMesh';
 
 export interface CityMeshBundle {
   group: THREE.Group;
@@ -48,10 +52,13 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
   const lightPoolTex = createLightPoolTexture();
   const palmFrondTex = createPalmFrondTexture();
   const roadArrowTex = createRoadArrowTexture(maxAnisotropy);
+  const manholeTex = createManholeTexture(maxAnisotropy);
+  const foliageTex = createFoliageTexture(maxAnisotropy);
   const lobbyPBR = createStorefrontLobbyTexture(maxAnisotropy);
   lobbyPBR.map.repeat.set(2, 1);
   lobbyPBR.emissiveMap.repeat.set(2, 1);
   lobbyPBR.roughnessMap.repeat.set(2, 1);
+  lobbyPBR.normalMap.repeat.set(2, 1);
 
   const facadeSets: BuildingTextureSet[] = [
     createBuildingFacadeTextures(0, maxAnisotropy),
@@ -115,28 +122,28 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
   waterRing.position.y = -0.22;
   group.add(waterRing);
 
-  // Master asphalt PBR material (real tangent-space normalMap + dark tarmac + subtle wet puddles)
+  // Master asphalt PBR material (1024px damp evening tarmac + subtle normalMap + wet puddle mirror glow)
   const asphaltMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: asphaltPBR.map,
     roughnessMap: asphaltPBR.roughnessMap,
     normalMap: asphaltPBR.normalMap,
-    normalScale: new THREE.Vector2(0.16, 0.16),
-    roughness: 0.84,
-    metalness: 0.08,
-    envMapIntensity: 0.78,
+    normalScale: new THREE.Vector2(0.14, 0.14),
+    roughness: 0.88,
+    metalness: 0.1,
+    envMapIntensity: 0.96,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
   });
 
-  // Sidewalk concrete PBR material
+  // Sidewalk concrete PBR material with normal-mapped expansion joints
   const sidewalkMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: sidewalkPBR.map,
     roughnessMap: sidewalkPBR.roughnessMap,
-    bumpMap: sidewalkPBR.bumpMap,
-    bumpScale: 0.05,
+    normalMap: sidewalkPBR.normalMap,
+    normalScale: new THREE.Vector2(0.55, 0.55),
     roughness: 0.88,
     metalness: 0.04,
   });
@@ -267,7 +274,59 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
     });
   });
 
-  // --- Multi-tier Architectural Skyscrapers with Balanced Glass Reflections (no blown-out glare!) ---
+  // Reflective Botts' dots / cat's-eye road studs glinting along Bayshore Blvd centerline & gutters
+  const studPositions: Array<{ x: number; z: number; yellow: boolean }> = [];
+  for (let z = -560; z <= 560; z += 14) {
+    if (Math.abs(z) % 140 < 24) continue;
+    studPositions.push({ x: 0, z, yellow: true });
+    if (z % 28 === 0) {
+      studPositions.push({ x: -8.1, z, yellow: false }, { x: 8.1, z, yellow: false });
+    }
+  }
+  const studGeo = new THREE.BoxGeometry(0.18, 0.04, 0.24);
+  const yellowStudMat = new THREE.MeshBasicMaterial({ color: '#ffd966', toneMapped: false });
+  const whiteStudMat = new THREE.MeshBasicMaterial({ color: '#dce6f5' });
+  const yStuds = studPositions.filter((s) => s.yellow);
+  const wStuds = studPositions.filter((s) => !s.yellow);
+  const yStudInst = new THREE.InstancedMesh(studGeo, yellowStudMat, yStuds.length);
+  const wStudInst = new THREE.InstancedMesh(studGeo, whiteStudMat, wStuds.length);
+  const studDummy = new THREE.Object3D();
+  yStuds.forEach((s, i) => {
+    studDummy.position.set(s.x, 0.02, s.z);
+    studDummy.updateMatrix();
+    yStudInst.setMatrixAt(i, studDummy.matrix);
+  });
+  wStuds.forEach((s, i) => {
+    studDummy.position.set(s.x, 0.02, s.z);
+    studDummy.updateMatrix();
+    wStudInst.setMatrixAt(i, studDummy.matrix);
+  });
+  yStudInst.computeBoundingSphere();
+  wStudInst.computeBoundingSphere();
+  group.add(yStudInst, wStudInst);
+
+  // Cast-iron manhole covers flush along boulevard curb lanes
+  const mhMat = new THREE.MeshStandardMaterial({
+    map: manholeTex,
+    transparent: true,
+    roughness: 0.56,
+    metalness: 0.72,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+  });
+  const mhGeo = new THREE.PlaneGeometry(1.45, 1.45);
+  for (let z = -460; z <= 460; z += 94) {
+    [-12.8, 12.8].forEach((mx, mi) => {
+      if ((Math.abs(z) + mi) % 2 === 1) return;
+      const mh = new THREE.Mesh(mhGeo, mhMat);
+      mh.rotation.x = -Math.PI / 2;
+      mh.position.set(mx, 0.025, z + 11);
+      group.add(mh);
+    });
+  }
+
+  // --- Multi-tier Architectural Skyscrapers with Normal-Mapped Recessed Curtain Walls ---
   const buildingMats: THREE.MeshStandardMaterial[] = facadeSets.map(
     (set, idx) =>
       new THREE.MeshStandardMaterial({
@@ -275,26 +334,30 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
         map: set.map,
         emissive: 0xffffff,
         emissiveMap: set.emissiveMap,
-        emissiveIntensity: idx === 0 ? 0.88 : 0.72,
+        emissiveIntensity: idx === 0 ? 0.76 : 0.62,
         roughnessMap: set.roughnessMap,
-        roughness: 0.82,
-        metalness: idx === 0 ? 0.34 : 0.16,
-        envMapIntensity: idx === 0 ? 0.78 : 0.56,
+        normalMap: set.normalMap,
+        normalScale: new THREE.Vector2(0.85, 0.85),
+        roughness: 0.86,
+        metalness: idx === 0 ? 0.36 : 0.16,
+        envMapIntensity: idx === 0 ? 0.72 : 0.52,
       })
   );
 
-  const penthouseMat = new THREE.MeshStandardMaterial({ color: '#1b2028', roughness: 0.76, metalness: 0.25 });
-  const awningMat = new THREE.MeshStandardMaterial({ color: '#161b24', roughness: 0.65, metalness: 0.45 });
+  const penthouseMat = new THREE.MeshStandardMaterial({ color: '#181d25', roughness: 0.76, metalness: 0.25 });
+  const awningMat = new THREE.MeshStandardMaterial({ color: '#141922', roughness: 0.62, metalness: 0.48 });
   const beaconRedMat = new THREE.MeshBasicMaterial({ color: '#ff2b45', toneMapped: false });
   const lobbyMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: lobbyPBR.map,
     emissive: 0xffffff,
     emissiveMap: lobbyPBR.emissiveMap,
-    emissiveIntensity: 0.72,
+    emissiveIntensity: 0.68,
     roughnessMap: lobbyPBR.roughnessMap,
+    normalMap: lobbyPBR.normalMap,
+    normalScale: new THREE.Vector2(0.75, 0.75),
     roughness: 0.62,
-    metalness: 0.22,
+    metalness: 0.24,
   });
 
   for (let i = 0; i < world.buildings.length; i++) {
@@ -317,9 +380,11 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
     const mA = set.map.clone(); mA.repeat.set(repX, repY); mA.needsUpdate = true;
     const mE = set.emissiveMap.clone(); mE.repeat.set(repX, repY); mE.needsUpdate = true;
     const mR = set.roughnessMap.clone(); mR.repeat.set(repX, repY); mR.needsUpdate = true;
+    const mN = set.normalMap.clone(); mN.repeat.set(repX, repY); mN.needsUpdate = true;
     baseMat.map = mA;
     baseMat.emissiveMap = mE;
     baseMat.roughnessMap = mR;
+    baseMat.normalMap = mN;
     buildingMats.push(baseMat);
 
     // 1. Ground-floor illuminated podium lobby
@@ -447,6 +512,23 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
     hvac.position.set(b.x + (idx % 2 === 0 ? 3 : -3), shaftH + upperH + 2.8, b.z);
     group.add(hvac);
 
+    // Select illuminated corporate rooftop brand signs facing Bayshore Blvd
+    if (idx < 5) {
+      const signBrands = [
+        { name: 'BAYSHORE', col: '#ffd988' },
+        { name: 'KURODA', col: '#e2f1ff' },
+        { name: 'APEX', col: '#ff7d66' },
+        { name: 'PACIFIC', col: '#9ee8ff' },
+        { name: 'VELOX', col: '#ffe299' },
+      ];
+      const sb = signBrands[idx];
+      const stex = createRooftopSignTexture(sb.name, sb.col, maxAnisotropy);
+      const smat = new THREE.MeshBasicMaterial({ map: stex, transparent: true, depthWrite: false, toneMapped: false });
+      const signMesh = new THREE.Mesh(new THREE.PlaneGeometry(Math.min(26, b.w * 0.72), 4.8), smat);
+      signMesh.position.set(b.x, shaftH + upperH - 3.6, b.z + b.d * 0.41);
+      group.add(signMesh);
+    }
+
     if (b.h > 85) {
       const spireH = 12 + (idx % 3) * 8;
       const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.48, spireH, 6), steelMat);
@@ -498,19 +580,20 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
     lampPositions.push({ x, z: -17.5, rotY: -Math.PI / 2 }, { x, z: 17.5, rotY: Math.PI / 2 });
   }
 
-  const poleInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.11, 0.19, 9.2, 8), darkMetalMat, lampPositions.length);
-  const armInst = new THREE.InstancedMesh(new THREE.BoxGeometry(2.8, 0.14, 0.18), darkMetalMat, lampPositions.length);
-  const lampBulbMat = new THREE.MeshBasicMaterial({ color: '#ffdfa0', toneMapped: false });
-  const bulbInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1.1, 0.18, 0.42), lampBulbMat, lampPositions.length);
+  const poleInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.1, 0.18, 9.2, 10), darkMetalMat, lampPositions.length);
+  const footingInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.28, 0.34, 0.65, 8), curbMat, lampPositions.length);
+  const armInst = new THREE.InstancedMesh(new THREE.BoxGeometry(2.8, 0.12, 0.16), darkMetalMat, lampPositions.length);
+  const lampBulbMat = new THREE.MeshBasicMaterial({ color: '#ffe4a8', toneMapped: false });
+  const bulbInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1.1, 0.16, 0.42), lampBulbMat, lampPositions.length);
   const lampPoolsMat = new THREE.MeshBasicMaterial({
     color: '#ffbe6b',
     map: lightPoolTex,
     transparent: true,
-    opacity: 0.28,
+    opacity: 0.2,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
-  const poolInst = new THREE.InstancedMesh(new THREE.PlaneGeometry(18, 18), lampPoolsMat, lampPositions.length);
+  const poolInst = new THREE.InstancedMesh(new THREE.PlaneGeometry(20, 20), lampPoolsMat, lampPositions.length);
 
   lampPositions.forEach((p, idx) => {
     const dirX = Math.cos(p.rotY);
@@ -520,6 +603,10 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
     poleInst.setMatrixAt(idx, dummy.matrix);
+
+    dummy.position.set(p.x, 0.34, p.z);
+    dummy.updateMatrix();
+    footingInst.setMatrixAt(idx, dummy.matrix);
 
     dummy.position.set(p.x + dirX * 1.35, 9.15, p.z + dirZ * 1.35);
     dummy.rotation.set(0, p.rotY, 0.08);
@@ -537,12 +624,13 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
     poolInst.setMatrixAt(idx, dummy.matrix);
   });
   poleInst.computeBoundingSphere();
+  footingInst.computeBoundingSphere();
   armInst.computeBoundingSphere();
   bulbInst.computeBoundingSphere();
   poolInst.computeBoundingSphere();
-  group.add(poleInst, armInst, bulbInst, poolInst);
+  group.add(poleInst, footingInst, armInst, bulbInst, poolInst);
 
-  // --- Coastal Bayshore Palm Trees along Central Boulevards ---
+  // --- Coastal Bayshore Palm Trees with GRACEFULLY ARCHED 3D Curved Fronds ---
   const palmPos: Array<{ x: number; z: number; scale: number; yaw: number }> = [];
   for (let z = -680; z <= 680; z += 48) {
     if (Math.abs(z) % 180 < 28) continue;
@@ -551,20 +639,30 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
       { x: 21.2, z: z - 8, scale: 0.88 + (Math.abs(z) % 4) * 0.12, yaw: -z * 0.13 }
     );
   }
-  const trunkGeo = new THREE.CylinderGeometry(0.18, 0.34, 11.2, 7);
-  trunkGeo.translate(0, 5.6, 0);
-  const trunkMat = new THREE.MeshStandardMaterial({ color: '#47392e', roughness: 0.92 });
+  const trunkGeo = new THREE.CylinderGeometry(0.16, 0.34, 11.4, 8);
+  trunkGeo.translate(0, 5.7, 0);
+  const trunkMat = new THREE.MeshStandardMaterial({ color: '#4d3d31', roughness: 0.94 });
   const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, palmPos.length);
 
-  const frondGeo = new THREE.PlaneGeometry(2.6, 5.4);
-  frondGeo.translate(0, 2.5, 0);
+  // Curved arched frond geometry (bent downward gracefully along its length!)
+  const frondGeo = new THREE.PlaneGeometry(2.5, 5.6, 2, 6);
+  const fPos = frondGeo.attributes.position as THREE.BufferAttribute;
+  for (let vi = 0; vi < fPos.count; vi++) {
+    const fy = fPos.getY(vi);
+    const t = (fy + 2.8) / 5.6; // 0 at stem base -> 1 at tip
+    fPos.setY(vi, t * 5.2);
+    fPos.setZ(vi, -t * t * 1.95);
+  }
+  frondGeo.computeVertexNormals();
   const frondMat = new THREE.MeshStandardMaterial({
     map: palmFrondTex,
-    alphaTest: 0.42,
+    alphaTest: 0.25,
     side: THREE.DoubleSide,
     roughness: 0.72,
+    emissive: '#1e2c14',
+    emissiveIntensity: 0.28,
   });
-  const frondsPerPalm = 6;
+  const frondsPerPalm = 9;
   const frondInst = new THREE.InstancedMesh(frondGeo, frondMat, palmPos.length * frondsPerPalm);
   let fIdx = 0;
   palmPos.forEach((p, idx) => {
@@ -574,10 +672,10 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
     dummy.updateMatrix();
     trunkInst.setMatrixAt(idx, dummy.matrix);
 
-    const topY = 10.6 * p.scale;
+    const topY = 10.9 * p.scale;
     for (let f = 0; f < frondsPerPalm; f++) {
       dummy.position.set(p.x, topY, p.z);
-      dummy.rotation.set(1.05 + (f % 2) * 0.24, p.yaw + (f / frondsPerPalm) * Math.PI * 2, 0);
+      dummy.rotation.set(0.95 + (f % 3) * 0.18, p.yaw + (f / frondsPerPalm) * Math.PI * 2, 0);
       dummy.scale.set(p.scale, p.scale, p.scale);
       dummy.updateMatrix();
       frondInst.setMatrixAt(fIdx++, dummy.matrix);
@@ -591,24 +689,29 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
   const signalRedMat = new THREE.MeshBasicMaterial({ color: '#ff2b45', toneMapped: false });
   const signalGreenMat = new THREE.MeshBasicMaterial({ color: '#10b981', toneMapped: false });
   const signalAmberMat = new THREE.MeshBasicMaterial({ color: '#f5b800', toneMapped: false });
-  const shelterGlassMat = new THREE.MeshPhysicalMaterial({ color: '#8ab4d6', transparent: true, opacity: 0.28, roughness: 0.12, metalness: 0.35 });
-  const hedgeMat = new THREE.MeshStandardMaterial({ color: '#1e3a28', roughness: 0.9 });
+  const shelterGlassMat = new THREE.MeshPhysicalMaterial({ color: '#8ab4d6', transparent: true, opacity: 0.28, roughness: 0.1, metalness: 0.4, clearcoat: 1.0 });
+  const hedgeMat = new THREE.MeshStandardMaterial({ color: '#ffffff', map: foliageTex, roughness: 0.92 });
+  const soilMat = new THREE.MeshStandardMaterial({ color: '#1b1410', roughness: 0.96 });
+  const shelterAdMat = new THREE.MeshBasicMaterial({ map: createBillboardTexture(0, maxAnisotropy), toneMapped: false });
 
   [-420, -140, 0, 140, 420].forEach((z, idx) => {
-    // Overhead mast-arm traffic signal poles on opposing corners
+    // Overhead mast-arm traffic signal poles on opposing corners with concrete base footings
     [-1, 1].forEach((side) => {
       const sg = new THREE.Group();
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.2, 6.8, 8), darkMetalMat);
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.34, 0.55, 8), curbMat);
+      base.position.y = 0.28;
+      sg.add(base);
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.2, 6.8, 10), darkMetalMat);
       post.position.y = 3.4;
       sg.add(post);
-      const arm = new THREE.Mesh(new THREE.BoxGeometry(9.2, 0.2, 0.2), darkMetalMat);
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(9.2, 0.18, 0.18), darkMetalMat);
       arm.position.set(-side * 4.5, 6.55, 0);
       sg.add(arm);
       const box = new THREE.Mesh(new THREE.BoxGeometry(0.55, 1.35, 0.42), darkMetalMat);
       box.position.set(-side * 6.8, 6.3, 0);
       sg.add(box);
       const isGreen = (idx + (side > 0 ? 0 : 1)) % 2 === 0;
-      const lens = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 8), isGreen ? signalGreenMat : signalRedMat);
+      const lens = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 10), isGreen ? signalGreenMat : signalRedMat);
       lens.position.set(-side * 6.8, isGreen ? 5.92 : 6.68, 0.22);
       sg.add(lens);
       const lensBack = lens.clone();
@@ -619,39 +722,59 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
     });
   });
 
-  // Low concrete curb planters with hedges, bollards & illuminated bus shelters along central avenue
-  const planterGeo = new THREE.BoxGeometry(2.2, 0.55, 6.5);
-  const shrubGeo = new THREE.BoxGeometry(1.7, 0.65, 5.8);
-  const bollardGeo = new THREE.CylinderGeometry(0.13, 0.14, 0.85, 8);
+  // Beveled concrete curb planters with organic multi-sphere bushes, bark soil, bollards & illuminated bus shelters
+  const planterGeo = new THREE.BoxGeometry(2.2, 0.56, 6.6);
+  const soilGeo = new THREE.BoxGeometry(1.92, 0.08, 6.28);
+  const bushGeo = new THREE.SphereGeometry(0.76, 10, 8);
+  const bollardGeo = new THREE.CylinderGeometry(0.12, 0.14, 0.85, 10);
+  const woodBenchMat = new THREE.MeshStandardMaterial({ color: '#5c3c24', roughness: 0.85 });
   for (let z = -340; z <= 340; z += 74) {
     if (Math.abs(z) % 140 < 28) continue;
     [-20.8, 20.8].forEach((px, si) => {
       const p = new THREE.Mesh(planterGeo, curbMat);
       p.position.set(px, 0.36, z);
       group.add(p);
-      const h = new THREE.Mesh(shrubGeo, hedgeMat);
-      h.position.set(px, 0.86, z);
-      group.add(h);
+      const soil = new THREE.Mesh(soilGeo, soilMat);
+      soil.position.set(px, 0.65, z);
+      group.add(soil);
+      // Organic clustered rounded shrubs (replaces flat green rectangle!)
+      [-2.1, -0.7, 0.7, 2.1].forEach((oz, bi) => {
+        const b = new THREE.Mesh(bushGeo, hedgeMat);
+        b.scale.set(0.95, 0.72 + (bi % 2) * 0.16, 1.08);
+        b.position.set(px + (bi % 2 === 0 ? -0.08 : 0.08), 0.96, z + oz);
+        group.add(b);
+      });
 
-      // Pair of steel sidewalk bollards near curb edge
       [-12, 12].forEach((bz) => {
         const bol = new THREE.Mesh(bollardGeo, darkMetalMat);
         bol.position.set(si === 0 ? -17.9 : 17.9, 0.52, z + bz);
         group.add(bol);
       });
     });
-    // Glass bus shelter every other block
     if (Math.abs(z) % 148 < 40) {
       [-23.2, 23.2].forEach((bx) => {
         const sh = new THREE.Group();
-        const roof = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.14, 5.4), darkMetalMat);
-        roof.position.y = 2.65;
+        const roof = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.12, 5.6), darkMetalMat);
+        roof.position.y = 2.68;
+        roof.rotation.z = bx < 0 ? 0.06 : -0.06;
         sh.add(roof);
-        const back = new THREE.Mesh(new THREE.BoxGeometry(0.1, 2.4, 5.0), shelterGlassMat);
-        back.position.set(bx < 0 ? -1.05 : 1.05, 1.35, 0);
+        const back = new THREE.Mesh(new THREE.BoxGeometry(0.08, 2.4, 5.2), shelterGlassMat);
+        back.position.set(bx < 0 ? -1.08 : 1.08, 1.38, 0);
         sh.add(back);
-        const bench = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.45, 3.6), curbMat);
-        bench.position.set(bx < 0 ? -0.55 : 0.55, 0.45, 0);
+        [-2.5, 2.5].forEach((pz) => {
+          const st = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 2.65, 8), darkMetalMat);
+          st.position.set(bx < 0 ? -1.08 : 1.08, 1.32, pz);
+          sh.add(st);
+        });
+        const adBox = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.75, 1.15), darkMetalMat);
+        adBox.position.set(0, 1.45, -2.55);
+        sh.add(adBox);
+        const adFace = new THREE.Mesh(new THREE.PlaneGeometry(1.02, 1.55), shelterAdMat);
+        adFace.position.set(bx < 0 ? 0.11 : -0.11, 1.45, -2.55);
+        adFace.rotation.y = bx < 0 ? Math.PI / 2 : -Math.PI / 2;
+        sh.add(adFace);
+        const bench = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.08, 3.6), woodBenchMat);
+        bench.position.set(bx < 0 ? -0.58 : 0.58, 0.48, 0);
         sh.add(bench);
         sh.position.set(bx, 0.12, z + 18);
         group.add(sh);
@@ -659,38 +782,14 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
     }
   }
 
-  // Curbside parked realistic sedans flanking downtown boulevard (adds natural human/car scale!)
+  // Curbside parked realistic SCULPTED sedans (zero stacked Lego boxes!)
   const parkedColors = ['#1f2937', '#334155', '#475569', '#0f172a', '#64748b', '#450a0a', '#172554'];
-  const parkedGlassMat = new THREE.MeshStandardMaterial({ color: '#0b1320', roughness: 0.14, metalness: 0.72 });
-  const parkedTireMat = new THREE.MeshStandardMaterial({ color: '#111317', roughness: 0.9 });
-  const parkedTailMat = new THREE.MeshBasicMaterial({ color: '#991b1b' });
   let pc = 0;
   for (let z = -310; z <= 310; z += 56) {
     if (Math.abs(z) % 140 < 28 || Math.abs(z - 42) < 28) continue;
     [-14.8, 14.8].forEach((px) => {
       if ((pc++ % 3) === 1) return;
-      const g = new THREE.Group();
-      const bodyM = new THREE.MeshStandardMaterial({
-        color: parkedColors[pc % parkedColors.length],
-        roughness: 0.28,
-        metalness: 0.6,
-      });
-      const lower = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.62, 4.35), bodyM);
-      lower.position.y = 0.58;
-      g.add(lower);
-      const cab = new THREE.Mesh(new THREE.BoxGeometry(1.62, 0.52, 2.2), parkedGlassMat);
-      cab.position.set(0, 1.08, 0.18);
-      g.add(cab);
-      const tail = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.12, 0.06), parkedTailMat);
-      tail.position.set(0, 0.66, 2.18);
-      g.add(tail);
-      [-0.92, 0.92].forEach((wx) => {
-        [-1.35, 1.35].forEach((wz) => {
-          const wh = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.24, 12).rotateZ(Math.PI / 2), parkedTireMat);
-          wh.position.set(wx, 0.32, wz);
-          g.add(wh);
-        });
-      });
+      const g = buildTrafficMesh(parkedColors[pc % parkedColors.length], false);
       g.position.set(px, 0, z);
       g.rotation.y = px > 0 ? 0 : Math.PI;
       group.add(g);

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { CameraMode, GraphicsQuality, TimeOfDay } from '../core/types';
 import { createSkyEnvironmentMap } from './proceduralTextures';
@@ -372,17 +373,49 @@ export class StreetlineRenderer {
 
     this.scene.add(this.hemiLight, this.keyLight, this.keyLight.target, this.fillLight, this.rimLight);
 
-    // GPU Post-Processing Bloom for crisp emissive headlights, taillights & tower lights
+    // GPU Post-Processing Bloom + Filmic Color Grading & Subtle Lens Vignette
     if (!this.isSoftwareGl) {
       this.composer = new EffectComposer(this.renderer);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
       this.bloomPass = new UnrealBloomPass(
         new THREE.Vector2(Math.max(1, w), Math.max(1, h)),
-        0.42,
-        0.45,
-        0.86
+        0.38,
+        0.48,
+        0.84
       );
       this.composer.addPass(this.bloomPass);
+
+      const gradingShader = {
+        uniforms: {
+          tDiffuse: { value: null },
+        },
+        vertexShader: `
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform sampler2D tDiffuse;
+          varying vec2 vUv;
+          void main() {
+            vec4 tex = texture2D(tDiffuse, vUv);
+            vec3 col = tex.rgb;
+            // Subtle cinematic contrast S-curve + cool shadow / warm highlight split tone
+            float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+            vec3 shadowTint = vec3(0.95, 0.97, 1.06);
+            vec3 highlightTint = vec3(1.04, 1.01, 0.96);
+            col *= mix(shadowTint, highlightTint, smoothstep(0.08, 0.72, luma));
+            col = mix(col, col * col * (3.0 - 2.0 * col), 0.14);
+            // Very gentle optical edge vignette grounding focus on the road & hero car
+            vec2 d = (vUv - 0.5) * vec2(1.15, 1.0);
+            float vig = 1.0 - smoothstep(0.45, 0.96, length(d)) * 0.28;
+            gl_FragColor = vec4(col * vig, tex.a);
+          }
+        `,
+      };
+      this.composer.addPass(new ShaderPass(gradingShader));
       this.composer.addPass(new OutputPass());
     }
 

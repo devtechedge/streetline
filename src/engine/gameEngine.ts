@@ -279,6 +279,7 @@ export class StreetlineGameEngine {
       this.city.setTimeOfDay(this.save.settings.timeOfDay);
     }
     this.renderer.snapCameraToNext();
+    this.syncSceneTransforms(0.016);
     this.emitHud();
   }
 
@@ -423,6 +424,7 @@ export class StreetlineGameEngine {
       cust.primaryColor = r.color;
       cust.accentColor = r.accentColor;
       const bundle = buildVehicleMesh(spec, cust, { maxAnisotropy: 2 });
+      this.syncBundle(bundle, r.vehicle, false);
       this.renderer.scene.add(bundle.group);
       this.racerMeshes.set(r.id, bundle);
     }

@@ -153,17 +153,25 @@ export function stepHotPursuit(
   return { checkpointHit, completed: false };
 }
 
-export function getHotPursuitHud(state: HotPursuitState): ActiveEventHud {
+export function getHotPursuitHud(state: HotPursuitState, player?: VehicleState): ActiveEventHud {
   const remaining = state.racers.filter((r) => !r.finished).length;
+  const wps = state.course.waypoints;
+  const idx = state.playerWaypoint % wps.length;
+  const wp = wps[idx];
+  const dist = player && wp && state.role === 'racer' ? Math.round(Math.hypot(wp.x - player.x, wp.z - player.z)) : undefined;
   return {
     mode: 'hotPursuit',
     title: state.role === 'cop' ? 'Hot Pursuit · Cop' : 'Hot Pursuit · Racer',
     objective:
       state.role === 'cop'
         ? `BUST RACERS (${remaining} LEFT) · [1] SPIKE [2] EMP [3] ESF`
-        : `FINISH ${state.playerWaypoint}/${state.course.waypoints.length} · EVADE COPS`,
+        : `FINISH ${state.playerWaypoint}/${wps.length} · EVADE COPS`,
     timerSec: state.timeRemaining,
     role: state.role,
     racersRemaining: remaining,
+    routeWaypoints: state.role === 'racer' ? wps : undefined,
+    nextWaypointIndex: idx,
+    nextCheckpointDist: dist,
+    routeIsLoop: false,
   };
 }

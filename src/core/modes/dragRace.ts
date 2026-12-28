@@ -186,6 +186,7 @@ export function stepDragRace(
 
 export function getDragRaceHud(state: DragRaceState, player: VehicleState): ActiveEventHud {
   const dist = Math.hypot(player.x - state.startX, player.z - state.startZ);
+  const rem = Math.max(0, Math.round(state.totalDistance - dist));
   return {
     mode: 'dragRace',
     title: state.course.name,
@@ -203,5 +204,10 @@ export function getDragRaceHud(state: DragRaceState, player: VehicleState): Acti
     dragElapsed: state.raceTime,
     position: dist >= state.rivalProgress ? 1 : 2,
     totalRacers: 2,
+    countdownSec: state.phase === 'staging' ? state.stagingTimer : 0,
+    routeWaypoints: state.course.waypoints,
+    nextWaypointIndex: 1,
+    nextCheckpointDist: rem,
+    routeIsLoop: false,
   };
 }

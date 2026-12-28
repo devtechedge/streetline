@@ -5,6 +5,7 @@ export interface AsphaltTextureSet {
   map: THREE.CanvasTexture;
   roughnessMap: THREE.CanvasTexture;
   bumpMap: THREE.CanvasTexture;
+  normalMap: THREE.CanvasTexture;
 }
 
 export interface BuildingTextureSet {
@@ -68,7 +69,7 @@ export function createAsphaltPBRTextures(maxAnisotropy: number): AsphaltTextureS
 
   const aCtx = albedoC.getContext('2d')!;
   const rCtx = roughC.getContext('2d')!;
-  const bCtx = bumpC.getContext('2d')!;
+  const bCtx = bumpC.getContext('2d', { willReadFrequently: true })!;
 
   // Base dark damp tarmac
   aCtx.fillStyle = '#181b21';
@@ -85,21 +86,21 @@ export function createAsphaltPBRTextures(maxAnisotropy: number): AsphaltTextureS
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const i = (y * size + x) * 4;
-      const g1 = (rng() - 0.5) * 28;
-      const g2 = rng() > 0.985 ? 24 : 0; // rare bright quartz fleck
-      const baseR = 23 + g1 + g2;
-      const baseG = 25 + g1 + g2;
-      const baseB = 30 + g1 + g2;
-      aImg.data[i] = Math.max(8, Math.min(82, baseR));
-      aImg.data[i + 1] = Math.max(9, Math.min(86, baseG));
-      aImg.data[i + 2] = Math.max(12, Math.min(94, baseB));
+      const g1 = (rng() - 0.5) * 11;
+      const g2 = rng() > 0.99 ? 14 : 0; // rare tiny quartz fleck
+      const baseR = 16 + g1 + g2;
+      const baseG = 18 + g1 + g2;
+      const baseB = 22 + g1 + g2;
+      aImg.data[i] = Math.max(8, Math.min(58, baseR));
+      aImg.data[i + 1] = Math.max(9, Math.min(62, baseG));
+      aImg.data[i + 2] = Math.max(11, Math.min(68, baseB));
       aImg.data[i + 3] = 255;
 
-      const rv = Math.max(150, Math.min(238, 198 + (rng() - 0.5) * 42));
+      const rv = Math.max(185, Math.min(242, 222 + (rng() - 0.5) * 24));
       rImg.data[i] = rImg.data[i + 1] = rImg.data[i + 2] = rv;
       rImg.data[i + 3] = 255;
 
-      const bv = Math.max(40, Math.min(220, 128 + g1 * 2.2 + g2 * 1.4));
+      const bv = Math.max(96, Math.min(162, 128 + g1 * 1.4 + g2 * 0.8));
       bImg.data[i] = bImg.data[i + 1] = bImg.data[i + 2] = bv;
       bImg.data[i + 3] = 255;
     }
@@ -160,11 +161,11 @@ export function createAsphaltPBRTextures(maxAnisotropy: number): AsphaltTextureS
     aCtx.fill();
     aCtx.restore();
 
-    // Very glossy in roughness map (dark = low roughness = wet reflection)
+    // Realistic damp puddle gloss (dark enough for city glow, matte enough to avoid blown-out white glare)
     const puddleR = rCtx.createRadialGradient(cx, cy, 4, cx, cy, Math.max(rx, ry));
-    puddleR.addColorStop(0, 'rgba(18,18,18,0.92)');
-    puddleR.addColorStop(0.65, 'rgba(42,42,42,0.72)');
-    puddleR.addColorStop(1, 'rgba(140,140,140,0)');
+    puddleR.addColorStop(0, 'rgba(64,64,64,0.82)');
+    puddleR.addColorStop(0.65, 'rgba(102,102,102,0.58)');
+    puddleR.addColorStop(1, 'rgba(180,180,180,0)');
     rCtx.save();
     rCtx.translate(cx, cy);
     rCtx.rotate(rot);
@@ -245,11 +246,72 @@ export function createAsphaltPBRTextures(maxAnisotropy: number): AsphaltTextureS
   rCtx.fillRect(247, 0, 5, size);
   rCtx.fillRect(260, 0, 5, size);
 
+  // Convert bump heightfield to crisp tangent-space normalMap (Sobel filter)
+  const normC = document.createElement('canvas');
+  normC.width = normC.height = size;
+  const nCtx = normC.getContext('2d')!;
+  const hData = bCtx.getImageData(0, 0, size, size).data;
+  const nImg = nCtx.createImageData(size, size);
+  const strength = 0.72;
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) % size;
+    const yp = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+      const tl = hData[(ym * size + xm) * 4] / 255;
+      const t  = hData[(ym * size + x) * 4] / 255;
+      const tr = hData[(ym * size + xp) * 4] / 255;
+      const l  = hData[(y * size + xm) * 4] / 255;
+      const r  = hData[(y * size + xp) * 4] / 255;
+      const bl = hData[(yp * size + xm) * 4] / 255;
+      const b  = hData[(yp * size + x) * 4] / 255;
+      const br = hData[(yp * size + xp) * 4] / 255;
+      const dX = (tr + 2 * r + br) - (tl + 2 * l + bl);
+      const dY = (bl + 2 * b + br) - (tl + 2 * t + tr);
+      const nx = -dX * strength;
+      const ny = -dY * strength;
+      const nz = 1.0;
+      const invLen = 1 / Math.hypot(nx, ny, nz);
+      const oi = (y * size + x) * 4;
+      nImg.data[oi] = Math.round((nx * invLen * 0.5 + 0.5) * 255);
+      nImg.data[oi + 1] = Math.round((ny * invLen * 0.5 + 0.5) * 255);
+      nImg.data[oi + 2] = Math.round((nz * invLen * 0.5 + 0.5) * 255);
+      nImg.data[oi + 3] = 255;
+    }
+  }
+  nCtx.putImageData(nImg, 0, 0);
+
   return {
     map: finalizeTexture(albedoC, true, maxAnisotropy),
     roughnessMap: finalizeTexture(roughC, false, maxAnisotropy),
     bumpMap: finalizeTexture(bumpC, false, maxAnisotropy),
+    normalMap: finalizeTexture(normC, false, maxAnisotropy),
   };
+}
+
+/**
+ * Painted asphalt directional lane arrow + stop bar decal texture
+ */
+export function createRoadArrowTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 256;
+  const ctx = c.getContext('2d')!;
+  ctx.clearRect(0, 0, 128, 256);
+  ctx.fillStyle = 'rgba(220, 226, 235, 0.56)';
+  // Straight lane arrow pointing forward (-Z when flat)
+  ctx.beginPath();
+  ctx.moveTo(64, 22);
+  ctx.lineTo(106, 98);
+  ctx.lineTo(79, 98);
+  ctx.lineTo(79, 228);
+  ctx.lineTo(49, 228);
+  ctx.lineTo(49, 98);
+  ctx.lineTo(22, 98);
+  ctx.closePath();
+  ctx.fill();
+  return finalizeTexture(c, true, maxAnisotropy, THREE.ClampToEdgeWrapping);
 }
 
 /**
@@ -358,8 +420,8 @@ export function createBuildingFacadeTextures(
   aCtx.fillRect(0, 0, w, h);
   eCtx.fillStyle = '#000000';
   eCtx.fillRect(0, 0, w, h);
-  // Concrete/stone high roughness (matte)
-  rCtx.fillStyle = style === 0 ? 'rgb(90,90,90)' : style === 2 ? 'rgb(225,225,225)' : 'rgb(190,190,190)';
+  // Concrete/stone high roughness (matte — avoids giant white solar glare patches!)
+  rCtx.fillStyle = style === 0 ? 'rgb(148,148,148)' : style === 2 ? 'rgb(235,235,235)' : 'rgb(212,212,212)';
   rCtx.fillRect(0, 0, w, h);
 
   // Subtle architectural panel/brick variation
@@ -415,8 +477,8 @@ export function createBuildingFacadeTextures(
       aCtx.fillStyle = grad;
       aCtx.fillRect(wx, wy, ww, wh);
 
-      // Glossy glass in roughnessMap (very shiny!)
-      rCtx.fillStyle = 'rgb(22,22,22)';
+      // Balanced tinted architectural glass roughness (soft sunset shimmer, no white blowouts)
+      rCtx.fillStyle = 'rgb(74,74,74)';
       rCtx.fillRect(wx, wy, ww, wh);
 
       // Interior room illumination

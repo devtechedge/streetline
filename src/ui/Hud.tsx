@@ -75,6 +75,34 @@ export function Hud({
       ctx.stroke();
     }
 
+    // Active race route polyline highlight
+    const route = hud.activeEvent?.routeWaypoints;
+    if (route && route.length >= 2) {
+      ctx.strokeStyle = 'rgba(245, 208, 0, 0.92)';
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      route.forEach((pt, i) => {
+        const px = (pt.x - hud.playerX) * scale;
+        const pz = (pt.z - hud.playerZ) * scale;
+        if (i === 0) ctx.moveTo(px, pz);
+        else ctx.lineTo(px, pz);
+      });
+      if (hud.activeEvent?.routeIsLoop) ctx.closePath();
+      ctx.stroke();
+
+      // Highlight active next checkpoint dot
+      const nIdx = hud.activeEvent?.nextWaypointIndex ?? 0;
+      const nWp = route[nIdx % route.length];
+      if (nWp) {
+        const nx = (nWp.x - hud.playerX) * scale;
+        const nz = (nWp.z - hud.playerZ) * scale;
+        ctx.fillStyle = '#f5d000';
+        ctx.beginPath();
+        ctx.arc(nx, nz, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
     // EMP Lockdown zone circle
     if (hud.activeEvent?.lockdownZoneRadius && hud.activeEvent.lockdownZoneCenter) {
       const cx = (hud.activeEvent.lockdownZoneCenter.x - hud.playerX) * scale;
@@ -157,6 +185,28 @@ export function Hud({
 
   return (
     <div className="fixed inset-0 z-10 pointer-events-none select-none overflow-hidden">
+      {/* Big dramatic 3-2-1 race start countdown overlay */}
+      {ev?.countdownSec !== undefined && ev.countdownSec > 0.05 && (
+        <div className="absolute inset-0 flex items-center justify-center">
+          <div className="flex flex-col items-center">
+            <div className="text-7xl md:text-8xl font-black italic tracking-tighter text-[#f5d000] drop-shadow-[0_4px_24px_rgba(245,208,0,0.65)]">
+              {Math.ceil(ev.countdownSec)}
+            </div>
+            <div className="mt-1 px-3 py-0.5 bg-black/70 text-[11px] font-bold tracking-[0.26em] uppercase text-white">
+              {ev.mode === 'dragRace' ? 'HOLD THROTTLE IN GREEN' : 'GET READY'}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Next checkpoint distance badge */}
+      {ev?.nextCheckpointDist !== undefined && (ev.countdownSec ?? 0) <= 0.05 && (
+        <div className="absolute top-16 left-1/2 -translate-x-1/2 px-3 py-1 bg-black/65 border-b-2 border-[#f5d000] flex items-center gap-2 text-xs font-extrabold tracking-widest uppercase">
+          <span className="text-[#f5d000]">NEXT</span>
+          <span className="text-white tabular-nums">{ev.nextCheckpointDist}m</span>
+        </div>
+      )}
+
       {/* EMP glitch screen edge vignette */}
       {hud.empGlitch > 0.08 && (
         <div

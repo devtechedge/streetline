@@ -399,6 +399,13 @@ export function createBayshoreWorld(): BayshoreWorld {
     },
   ];
 
+  // Helper to sample exact points along the elevated highway ring (radius 860)
+  const hwyPoint = (index: number): Vec2 => {
+    const wrapped = ((index % segs) + segs) % segs;
+    const a = (wrapped / segs) * Math.PI * 2;
+    return { x: Math.round(Math.cos(a) * 860), z: Math.round(Math.sin(a) * 860) };
+  };
+
   // Track Courses for all 7 playable modes
   const courses: Record<string, TrackCourse> = {
     street_circuit: {
@@ -408,17 +415,15 @@ export function createBayshoreWorld(): BayshoreWorld {
       district: 'downtown',
       laps: 2,
       isSprint: false,
+      // Strictly axis-aligned along wide Downtown avenues (ZERO diagonals through towers!)
       waypoints: [
+        { x: 0, z: 140 },
         { x: 0, z: -140 },
         { x: 0, z: -420 },
         { x: 420, z: -420 },
         { x: 420, z: 0 },
         { x: 420, z: 420 },
         { x: 0, z: 420 },
-        { x: -420, z: 420 },
-        { x: -420, z: 0 },
-        { x: -420, z: -420 },
-        { x: -140, z: -420 },
       ],
       buyIn: 0,
       rewardCash: 16000,
@@ -432,14 +437,19 @@ export function createBayshoreWorld(): BayshoreWorld {
       district: 'highway',
       laps: 1,
       isSprint: true,
+      // Follows exact outer Elevated Highway Ring segments clockwise from North (index 15 -> 5)
       waypoints: [
-        { x: 0, z: -420 },
-        { x: 0, z: -860 },
-        { x: 500, z: -700 },
-        { x: 860, z: -260 },
-        { x: 860, z: 260 },
-        { x: 600, z: 620 },
-        { x: 0, z: 860 },
+        hwyPoint(15), // North crest (0, -860)
+        hwyPoint(16),
+        hwyPoint(17),
+        hwyPoint(18),
+        hwyPoint(19),
+        hwyPoint(0),  // East (860, 0)
+        hwyPoint(1),
+        hwyPoint(2),
+        hwyPoint(3),
+        hwyPoint(4),
+        hwyPoint(5),  // South crest (0, 860)
       ],
       buyIn: 0,
       rewardCash: 22000,
@@ -455,10 +465,9 @@ export function createBayshoreWorld(): BayshoreWorld {
       isSprint: false,
       waypoints: [
         { x: 420, z: 420 },
-        { x: 620, z: 420 },
-        { x: 760, z: 580 },
-        { x: 600, z: 720 },
-        { x: 420, z: 580 },
+        { x: 760, z: 420 },
+        { x: 780, z: 720 },
+        { x: 420, z: 740 },
       ],
       buyIn: 0,
       rewardCash: 14000,
@@ -505,14 +514,15 @@ export function createBayshoreWorld(): BayshoreWorld {
       district: 'hills',
       laps: 1,
       isSprint: true,
+      // Strictly follows the actual hillside switchback loop road!
       waypoints: [
-        { x: -420, z: -140 },
         { x: -420, z: -420 },
         { x: -640, z: -420 },
         { x: -720, z: -560 },
         { x: -560, z: -660 },
         { x: -760, z: -720 },
-        { x: -420, z: -420 },
+        { x: -620, z: -260 },
+        { x: -420, z: -140 },
       ],
       buyIn: 0,
       rewardCash: 18500,
@@ -544,14 +554,21 @@ export function createBayshoreWorld(): BayshoreWorld {
       district: 'highway',
       laps: 1,
       isSprint: true,
+      // Exact Elevated Highway Ring waypoints from North through East & South to West
       waypoints: [
-        { x: 0, z: -860 },
-        { x: 520, z: -720 },
-        { x: 860, z: -260 },
-        { x: 860, z: 260 },
-        { x: 580, z: 680 },
-        { x: 0, z: 860 },
-        { x: -580, z: 680 },
+        hwyPoint(15),
+        hwyPoint(16),
+        hwyPoint(17),
+        hwyPoint(18),
+        hwyPoint(19),
+        hwyPoint(0),
+        hwyPoint(1),
+        hwyPoint(2),
+        hwyPoint(3),
+        hwyPoint(4),
+        hwyPoint(5),
+        hwyPoint(6),
+        hwyPoint(7),
       ],
       buyIn: 0,
       rewardCash: 25000,

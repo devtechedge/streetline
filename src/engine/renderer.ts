@@ -132,26 +132,26 @@ function getSkyPalette(tod: TimeOfDay): SkyPalette {
         zenith: '#111b3a',
         mid: '#4a3560',
         horizon: '#e87846',
-        fog: '#5e3c4c',
-        fogDensity: 0.00072,
+        fog: '#4e3548',
+        fogDensity: 0.0009,
         sunDir: new THREE.Vector3(0.32, 0.135, -0.94).normalize(),
         sunColor: '#ffd499',
-        sunIntensity: 1.35,
+        sunIntensity: 1.18,
         cloudTint: '#362742',
         cloudLit: '#ffaa6b',
         starIntensity: 0.08,
         hemiSky: '#9880b8',
         hemiGround: '#1a1c26',
-        hemiInt: 0.85,
-        keyColor: '#ffbb7a',
-        keyInt: 2.65,
-        keyPos: new THREE.Vector3(120, 68, -260),
+        hemiInt: 0.88,
+        keyColor: '#ffc288',
+        keyInt: 1.95,
+        keyPos: new THREE.Vector3(120, 74, -240),
         fillColor: '#6d8ac4',
-        fillInt: 0.48,
+        fillInt: 0.52,
         rimColor: '#a6c4e8',
-        rimInt: 0.32,
-        exposure: 1.08,
-        bloomStrength: 0.42,
+        rimInt: 0.36,
+        exposure: 1.02,
+        bloomStrength: 0.38,
       };
   }
 }
@@ -506,23 +506,23 @@ export class StreetlineRenderer {
     this.keyLight.target.position.set(px, py, pz);
 
     if (isTitle) {
-      // Heroic low three-quarter view framing the sculpted coupe against the glowing sunset boulevard & skyline canyon
-      this.titleOrbitAngle += dt * 0.06;
-      const orbit = 0.72 + Math.sin(this.titleOrbitAngle) * 0.14;
-      const r = 7.4;
+      // Heroic low three-quarter view placing the sculpted crimson coupe cleanly to the RIGHT of the title buttons
+      this.titleOrbitAngle += dt * 0.05;
+      const orbit = 0.52 + Math.sin(this.titleOrbitAngle) * 0.06;
+      const r = 8.6;
       this.targetPos.set(
-        px + Math.sin(orbit) * r,
-        py + 1.52 + Math.sin(this.titleOrbitAngle * 0.7) * 0.1,
+        px - Math.sin(orbit) * r,
+        py + 1.54 + Math.sin(this.titleOrbitAngle * 0.7) * 0.06,
         pz + Math.cos(orbit) * r
       );
-      this.targetLook.set(px - 1.35, py + 1.15, pz - 5.5);
+      this.targetLook.set(px - 1.9, py + 1.06, pz - 4.5);
       const blend = this.snapNextCamera ? 1 : 1 - Math.exp(-4.0 * dt);
       this.snapNextCamera = false;
       this.camPos.lerp(this.targetPos, blend);
       this.camLook.lerp(this.targetLook, blend);
       this.camera.position.copy(this.camPos);
       this.camera.lookAt(this.camLook);
-      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 46, 4, dt);
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 44, 4, dt);
       this.camera.updateProjectionMatrix();
       return;
     }

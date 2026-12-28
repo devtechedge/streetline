@@ -12,7 +12,7 @@ import {
 import { addBurstCharge, createInitialNitrousState, getBurstTier, stepNitrous } from './nitrous';
 import { createBayshoreWorld, queryGroundHeight, resolveBuildingCollision } from './world';
 import { createVehicleState, stepVehiclePhysics } from './physics';
-import { createEmptyInput, createInitialPursuitState, heatFromScore, spawnCopUnit, stepPursuitSystem } from './ai';
+import { createEmptyInput, createInitialPursuitState, heatFromScore, spawnCopUnit, stepPursuitSystem, stepRacerAi } from './ai';
 import {
   activateEsfShield,
   createPursuitTechSlots,
@@ -198,8 +198,9 @@ test('all 7 game mode state machines transition cleanly to results', () => {
   const world = createBayshoreWorld();
   const p = createVehicleState('p', getVehicleSpec('apex_r1000'), 0, 0, 0);
 
-  // 1. Street Race
+  // 1. Street Race (wait out 3-2-1 countdown, then drive all checkpoints)
   const sr = createStreetRace(world.courses.street_sprint, 'Koda V.', 2500, 4);
+  stepStreetRace(sr, p, 3.0);
   for (const wp of world.courses.street_sprint.waypoints) {
     p.x = wp.x;
     p.z = wp.z;
@@ -271,4 +272,34 @@ test('all 7 game mode state machines transition cleanly to results', () => {
   assert.equal(ld.finished, true);
   assert.equal(ld.result?.won, true);
   assert.equal(ld.result?.extractedRideId, freeLockup.hotRideId);
+});
+
+test('AI racers navigate street_circuit cleanly along unobstructed roads and finish laps', () => {
+  const world = createBayshoreWorld();
+  const course = world.courses.street_circuit;
+
+  // Verify every leg centerline between consecutive waypoints is completely clear of buildings
+  for (let i = 0; i < course.waypoints.length; i++) {
+    const a = course.waypoints[i];
+    const b = course.waypoints[(i + 1) % course.waypoints.length];
+    for (let t = 0; t <= 1; t += 0.05) {
+      const px = a.x + (b.x - a.x) * t;
+      const pz = a.z + (b.z - a.z) * t;
+      const col = resolveBuildingCollision(world, px, pz, 2.0);
+      assert.equal(col.collided, false, `Course leg ${i} hit building at (${px.toFixed(0)}, ${pz.toFixed(0)})`);
+    }
+  }
+
+  // Simulate real AI driving around the full 2-lap street circuit
+  const sr = createStreetRace(course, null, 0, 4);
+  const playerDummy = createVehicleState('player', getVehicleSpec('solara_sc'), course.waypoints[0].x, course.waypoints[0].z, 0);
+  const racer = sr.racers[0];
+  let maxWpSeen = 0;
+  for (let tick = 0; tick < 60 * 140; tick++) {
+    stepRacerAi(racer, course.waypoints, true, playerDummy, world, 1 / 60);
+    maxWpSeen = Math.max(maxWpSeen, racer.targetWaypoint);
+    if (racer.lap >= 1) break;
+  }
+  assert.ok(maxWpSeen >= course.waypoints.length - 1, `AI should progress through every waypoint (maxWpSeen=${maxWpSeen})`);
+  assert.ok(racer.lap >= 1, `AI should complete a full circuit lap cleanly (lap=${racer.lap}, wp=${racer.targetWaypoint}, pos=${racer.vehicle.x.toFixed(0)},${racer.vehicle.z.toFixed(0)})`);
 });

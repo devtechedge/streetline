@@ -126,7 +126,11 @@ export function stepDriftPro(state: DriftProState, player: VehicleState, dt: num
   return false;
 }
 
-export function getDriftProHud(state: DriftProState): ActiveEventHud {
+export function getDriftProHud(state: DriftProState, player?: VehicleState): ActiveEventHud {
+  const wps = state.course.waypoints;
+  const idx = state.currentWaypoint % wps.length;
+  const wp = wps[idx];
+  const dist = player && wp ? Math.round(Math.hypot(wp.x - player.x, wp.z - player.z)) : undefined;
   return {
     mode: 'driftPro',
     title: state.course.name,
@@ -137,5 +141,9 @@ export function getDriftProHud(state: DriftProState): ActiveEventHud {
     score: state.score + Math.round(state.pendingPoints * state.combo),
     combo: state.combo,
     comboTimer: state.comboTimer / 3.4,
+    routeWaypoints: wps,
+    nextWaypointIndex: idx,
+    nextCheckpointDist: dist,
+    routeIsLoop: false,
   };
 }

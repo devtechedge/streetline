@@ -338,6 +338,9 @@ export interface RacerAiState {
   isRivalCrew?: boolean;
   hasHotRideLoot?: boolean;
   hotRideId?: string;
+  stuckTimer?: number;
+  unstuckTimer?: number;
+  unstuckSteer?: number;
 }
 
 export interface TrafficCar {
@@ -486,6 +489,11 @@ export interface ActiveEventHud {
   }>;
   sideBetRival?: string;
   sideBetAmount?: number;
+  countdownSec?: number;
+  routeWaypoints?: Vec2[];
+  nextWaypointIndex?: number;
+  nextCheckpointDist?: number;
+  routeIsLoop?: boolean;
 }
 
 export interface ComboPopup {

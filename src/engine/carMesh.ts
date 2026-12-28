@@ -579,58 +579,83 @@ export function buildVehicleMesh(
     tubMesh.receiveShadow = true;
     bodyPivot.add(tubMesh);
 
-    // 2. Sculpted upper smoked glasshouse cabin inset slightly for realistic tumblehome
-    const glassCabinLen = spec.archetype === 'hatch' ? l * 0.5 : spec.archetype === 'supercar' || spec.archetype === 'hypercar' ? l * 0.44 : l * 0.46;
+    // 2. Smooth curved fastback glasshouse cabin (replaces flat boxy trapezoid roof!)
+    const glassCabinLen = spec.archetype === 'hatch' ? l * 0.52 : spec.archetype === 'supercar' || spec.archetype === 'hypercar' ? l * 0.48 : l * 0.5;
     const glassCabinZ = spec.archetype === 'supercar' || spec.archetype === 'hypercar' ? -0.02 : 0.14;
     const cabinShape = new THREE.Shape();
-    cabinShape.moveTo(-glassCabinLen * 0.52, 0.0);
-    cabinShape.lineTo(-glassCabinLen * 0.22, h * 0.42);
-    cabinShape.lineTo(glassCabinLen * 0.24, h * 0.42);
-    cabinShape.lineTo(glassCabinLen * 0.54, 0.02);
+    cabinShape.moveTo(-glassCabinLen * 0.56, 0.0);
+    cabinShape.quadraticCurveTo(-glassCabinLen * 0.36, h * 0.38, -glassCabinLen * 0.12, h * 0.44);
+    cabinShape.quadraticCurveTo(glassCabinLen * 0.16, h * 0.46, glassCabinLen * 0.4, h * 0.18);
+    cabinShape.quadraticCurveTo(glassCabinLen * 0.52, h * 0.06, glassCabinLen * 0.58, 0.0);
     cabinShape.closePath();
 
     const cabinGeo = new THREE.ExtrudeGeometry(cabinShape, {
-      depth: w * 0.72,
+      depth: w * 0.68,
       bevelEnabled: true,
-      bevelThickness: 0.06,
-      bevelSize: 0.03,
-      bevelSegments: 3,
+      bevelThickness: 0.085,
+      bevelSize: 0.035,
+      bevelSegments: 4,
+      curveSegments: 16,
     });
-    cabinGeo.translate(0, 0, -(w * 0.36));
+    cabinGeo.translate(0, 0, -(w * 0.34));
     cabinGeo.rotateY(-Math.PI / 2);
     const cabinGlass = new THREE.Mesh(cabinGeo, glassMat);
-    cabinGlass.position.set(0, sillY + h * 0.49, glassCabinZ);
+    cabinGlass.position.set(0, sillY + h * 0.46, glassCabinZ);
     cabinGlass.castShadow = true;
     bodyPivot.add(cabinGlass);
 
-    // Painted roof panel sitting seamlessly over glasshouse
-    const roofCap = new THREE.Mesh(
-      new THREE.BoxGeometry(w * 0.71, 0.055, glassCabinLen * 0.54),
-      spec.archetype === 'hypercar' ? carbonMat : bodyMat
-    );
-    roofCap.position.set(0, sillY + h * 0.92, glassCabinZ + 0.02);
+    // Sculpted arched painted roof cap matching fastback crown
+    const roofShape = new THREE.Shape();
+    roofShape.moveTo(-glassCabinLen * 0.24, 0.0);
+    roofShape.quadraticCurveTo(0.0, 0.075, glassCabinLen * 0.26, -0.01);
+    roofShape.lineTo(glassCabinLen * 0.24, -0.045);
+    roofShape.quadraticCurveTo(0.0, 0.035, -glassCabinLen * 0.22, -0.035);
+    roofShape.closePath();
+    const roofGeo = new THREE.ExtrudeGeometry(roofShape, {
+      depth: w * 0.64,
+      bevelEnabled: true,
+      bevelThickness: 0.04,
+      bevelSize: 0.018,
+      bevelSegments: 3,
+      curveSegments: 12,
+    });
+    roofGeo.translate(0, 0, -(w * 0.32));
+    roofGeo.rotateY(-Math.PI / 2);
+    const roofCap = new THREE.Mesh(roofGeo, spec.archetype === 'hypercar' ? carbonMat : bodyMat);
+    roofCap.position.set(0, sillY + h * 0.895, glassCabinZ + 0.02);
     roofCap.castShadow = true;
     bodyPivot.add(roofCap);
 
     // Subtle interior silhouettes visible through windshield (dash + dual bucket seats!)
-    const seatGeo = new THREE.BoxGeometry(0.42, 0.42, 0.24);
-    [-0.36, 0.36].forEach((sx) => {
+    const seatGeo = new THREE.BoxGeometry(0.42, 0.4, 0.22);
+    [-0.35, 0.35].forEach((sx) => {
       const seat = new THREE.Mesh(seatGeo, darkTrimMat);
-      seat.position.set(sx, sillY + h * 0.62, glassCabinZ + 0.2);
-      seat.rotation.x = -0.22;
+      seat.position.set(sx, sillY + h * 0.6, glassCabinZ + 0.16);
+      seat.rotation.x = -0.25;
       bodyPivot.add(seat);
     });
-    const dash = new THREE.Mesh(new THREE.BoxGeometry(w * 0.66, 0.18, 0.35), darkTrimMat);
-    dash.position.set(0, sillY + h * 0.56, glassCabinZ - glassCabinLen * 0.34);
+    const dash = new THREE.Mesh(new THREE.BoxGeometry(w * 0.64, 0.16, 0.34), darkTrimMat);
+    dash.position.set(0, sillY + h * 0.54, glassCabinZ - glassCabinLen * 0.32);
     bodyPivot.add(dash);
 
-    // 3. Flush painted A-pillars framing the windshield for authentic automotive coupe silhouette
+    // 3. Flush painted A-pillars, sloping fastback C-pillars & door handles
     [-1, 1].forEach((side) => {
-      const aPillar = new THREE.Mesh(new THREE.BoxGeometry(0.065, h * 0.56, 0.09), bodyMat);
-      aPillar.position.set(side * w * 0.365, sillY + h * 0.72, glassCabinZ - glassCabinLen * 0.36);
-      aPillar.rotation.x = 0.68;
-      aPillar.rotation.z = side * 0.14;
+      const aPillar = new THREE.Mesh(new THREE.BoxGeometry(0.052, h * 0.44, 0.068), bodyMat);
+      aPillar.position.set(side * w * 0.345, sillY + h * 0.655, glassCabinZ - glassCabinLen * 0.32);
+      aPillar.rotation.x = 0.82;
+      aPillar.rotation.z = side * 0.16;
       bodyPivot.add(aPillar);
+
+      const cPillar = new THREE.Mesh(new THREE.BoxGeometry(0.068, h * 0.46, 0.15), bodyMat);
+      cPillar.position.set(side * w * 0.352, sillY + h * 0.645, glassCabinZ + glassCabinLen * 0.31);
+      cPillar.rotation.x = -0.96;
+      cPillar.rotation.z = side * 0.18;
+      bodyPivot.add(cPillar);
+
+      // Flush dark door handle & subtle lower crease trim
+      const handle = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.032, 0.18), darkTrimMat);
+      handle.position.set(side * w * 0.506, sillY + h * 0.42, 0.22);
+      bodyPivot.add(handle);
     });
 
     // Subtle recessed carbon hood extractor vents sitting flush with the sculpted nose slope
@@ -727,27 +752,35 @@ export function buildVehicleMesh(
       exhaustFlames.push(flame);
     });
 
-    // 7. Spoiler variants with sculpted endplates
+    // 7. Sleek airfoil carbon GT/Swan-neck spoiler with sculpted chamfered endplates
     if (cust.spoiler === 'gt' || cust.spoiler === 'swan') {
-      const wingY = sillY + (cust.spoiler === 'swan' ? h * 0.94 : h * 0.82);
-      const wing = new THREE.Mesh(new THREE.BoxGeometry(w * 1.02, 0.048, 0.34), carbonMat);
-      wing.position.set(0, wingY, l * 0.44);
-      wing.rotation.x = 0.06;
+      const wingY = sillY + (cust.spoiler === 'swan' ? h * 0.88 : h * 0.76);
+      const wingShape = new THREE.Shape();
+      wingShape.moveTo(-0.15, 0.0);
+      wingShape.quadraticCurveTo(0.0, 0.032, 0.18, 0.042);
+      wingShape.lineTo(0.18, 0.018);
+      wingShape.quadraticCurveTo(0.0, 0.005, -0.15, -0.012);
+      wingShape.closePath();
+      const wingGeo = new THREE.ExtrudeGeometry(wingShape, { depth: w * 0.96, bevelEnabled: false, curveSegments: 8 });
+      wingGeo.translate(0, 0, -(w * 0.48));
+      wingGeo.rotateY(-Math.PI / 2);
+      const wing = new THREE.Mesh(wingGeo, carbonMat);
+      wing.position.set(0, wingY, l * 0.435);
       wing.castShadow = true;
       bodyPivot.add(wing);
-      [-w * 0.51, w * 0.51].forEach((ex) => {
-        const endplate = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.24, 0.42), accentMat);
-        endplate.position.set(ex, wingY, l * 0.44);
+      [-w * 0.485, w * 0.485].forEach((ex) => {
+        const endplate = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.19, 0.38), accentMat);
+        endplate.position.set(ex, wingY - 0.01, l * 0.44);
         bodyPivot.add(endplate);
       });
-      [-0.42, 0.42].forEach((sx) => {
-        const strut = new THREE.Mesh(new THREE.BoxGeometry(0.045, cust.spoiler === 'swan' ? 0.36 : 0.28, 0.14), darkTrimMat);
-        strut.position.set(sx, wingY - 0.16, l * 0.42);
-        strut.rotation.x = 0.18;
+      [-0.36, 0.36].forEach((sx) => {
+        const strut = new THREE.Mesh(new THREE.BoxGeometry(0.028, cust.spoiler === 'swan' ? 0.34 : 0.25, 0.12), darkTrimMat);
+        strut.position.set(sx, wingY - 0.13, l * 0.415);
+        strut.rotation.x = 0.22;
         bodyPivot.add(strut);
       });
     } else if (cust.spoiler === 'lip' || cust.spoiler === 'ducktail') {
-      const lip = new THREE.Mesh(new THREE.BoxGeometry(w * 0.86, 0.095, 0.18), carbonMat);
+      const lip = new THREE.Mesh(new THREE.BoxGeometry(w * 0.86, 0.075, 0.15), carbonMat);
       lip.position.set(0, sillY + h * 0.53, l * 0.465);
       lip.rotation.x = cust.spoiler === 'ducktail' ? -0.52 : -0.22;
       bodyPivot.add(lip);
@@ -782,19 +815,27 @@ export function buildVehicleMesh(
       headlightCones.push(cone);
     });
 
-    // 9. Smoked full-width taillight bar + bright LED brake segments
-    const tailHousing = new THREE.Mesh(new THREE.BoxGeometry(w * 0.88, 0.125, 0.075), darkTrimMat);
-    tailHousing.position.set(0, sillY + h * 0.38, l * 0.502);
+    // 9. Smoked full-width taillight bar + crisp twin segmented LED optical blades + lower reflectors
+    const tailHousing = new THREE.Mesh(new THREE.BoxGeometry(w * 0.88, 0.115, 0.072), darkTrimMat);
+    tailHousing.position.set(0, sillY + h * 0.385, l * 0.501);
     bodyPivot.add(tailHousing);
 
-    const tailBar = new THREE.Mesh(new THREE.BoxGeometry(w * 0.82, 0.048, 0.085), taillightMat);
-    tailBar.position.set(0, sillY + h * 0.38, l * 0.51);
+    const tailBar = new THREE.Mesh(new THREE.BoxGeometry(w * 0.82, 0.022, 0.082), taillightMat);
+    tailBar.position.set(0, sillY + h * 0.395, l * 0.509);
     bodyPivot.add(tailBar);
 
-    [-w * 0.32, w * 0.32].forEach((tx) => {
-      const blade = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.088, 0.088), taillightMat);
-      blade.position.set(tx, sillY + h * 0.38, l * 0.51);
-      bodyPivot.add(blade);
+    [-w * 0.36, -w * 0.26, w * 0.26, w * 0.36].forEach((tx) => {
+      const seg = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.068, 0.086), taillightMat);
+      seg.position.set(tx, sillY + h * 0.38, l * 0.51);
+      bodyPivot.add(seg);
+    });
+
+    // Lower bumper safety reflectors
+    const reflMat = new THREE.MeshBasicMaterial({ color: '#991b1b' });
+    [-w * 0.36, w * 0.36].forEach((rx) => {
+      const refl = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.022, 0.02), reflMat);
+      refl.position.set(rx, sillY + 0.19, l * 0.508);
+      bodyPivot.add(refl);
     });
 
     // 10. License plate in black pocket frame

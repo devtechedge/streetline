@@ -102,6 +102,7 @@ export class StreetlineGameEngine {
   private cops: CopUnit[] = [];
   private copMeshes = new Map<string, VehicleMeshBundle>();
   private racerMeshes = new Map<string, VehicleMeshBundle>();
+  private dragRivalMesh: VehicleMeshBundle | null = null;
   private extractionTruckMesh: THREE.Group;
   private spikeHazards: SpikeStripHazard[] = [];
   private roadblocks: RoadblockDef[] = [];
@@ -169,10 +170,10 @@ export class StreetlineGameEngine {
       initialSave.settings.muted
     );
 
-    // Spawn player on wide clear central Downtown Neon Loop avenue facing north toward skyline vista
+    // Spawn player cleanly in the right boulevard lane facing north toward skyline vista
     const spec = getVehicleSpec(initialSave.selectedVehicleId);
     const cust = initialSave.customizations[spec.id] ?? createDefaultCustomization(spec);
-    this.player = createVehicleState('player', spec, 0, 42, 0, 0);
+    this.player = createVehicleState('player', spec, 4.4, 42, 0, 0);
     this.playerMesh = buildVehicleMesh(spec, cust, { maxAnisotropy: this.renderer.maxAnisotropy });
     this.renderer.scene.add(this.playerMesh.group);
 
@@ -389,6 +390,9 @@ export class StreetlineGameEngine {
     this.spikeHazards = [];
     this.roadblocks = [];
     this.city.checkpointArch.visible = false;
+    this.city.nextCheckpointRing.visible = false;
+    this.city.dragTreeGroup.visible = false;
+    for (const c of this.city.routeChevronPool.children) c.visible = false;
     this.city.lockdownDome.visible = false;
     this.extractionTruckMesh.visible = false;
     this.city.lockupMeshes.forEach((m) => (m.visible = false));
@@ -397,6 +401,10 @@ export class StreetlineGameEngine {
       this.renderer.scene.remove(bundle.group);
     }
     this.racerMeshes.clear();
+    if (this.dragRivalMesh) {
+      this.renderer.scene.remove(this.dragRivalMesh.group);
+      this.dragRivalMesh = null;
+    }
 
     // Restore smashed world props on new event
     for (const act of this.world.activities) {
@@ -481,7 +489,18 @@ export class StreetlineGameEngine {
       const course = this.world.courses[options.courseId ?? 'drag_quarter'];
       this.dragRace = createDragRace(course);
       const start = course.waypoints[0];
-      this.placePlayer(start.x, start.z, 0);
+      // Player sits cleanly in RIGHT lane; physical 3D rival muscle car lines up in LEFT lane!
+      this.placePlayer(start.x + 4.2, start.z, 0);
+      const rivalSpec = getVehicleSpec('ironclad_v8');
+      const rivalCust = createDefaultCustomization(rivalSpec);
+      rivalCust.primaryColor = '#1e3a8a';
+      rivalCust.accentColor = '#f5d000';
+      rivalCust.spoiler = 'ducktail';
+      this.dragRivalMesh = buildVehicleMesh(rivalSpec, rivalCust, { maxAnisotropy: 2 });
+      this.dragRivalMesh.group.position.set(start.x - 4.2, 0, start.z);
+      this.renderer.scene.add(this.dragRivalMesh.group);
+      this.city.dragTreeGroup.position.set(start.x, 0, start.z - 8);
+      this.city.dragTreeGroup.visible = true;
       this.pushPopup('DRAG RACE', 'HIT GREEN LAUNCH', '#00f0ff');
     } else if (mode === 'driftPro') {
       const course = this.world.courses.drift_hills;
@@ -814,9 +833,11 @@ export class StreetlineGameEngine {
 
     // Active Game Mode Step
     if (this.streetRace) {
-      for (const r of this.streetRace.racers) {
-        stepRacerAi(r, this.streetRace.course.waypoints, !this.streetRace.course.isSprint, this.player, this.world, dt);
-        resolveVehicleToVehicleCollision(this.player, r.vehicle, 1.4, 1.4);
+      if (this.streetRace.countdownTimer <= 0) {
+        for (const r of this.streetRace.racers) {
+          stepRacerAi(r, this.streetRace.course.waypoints, !this.streetRace.course.isSprint, this.player, this.world, dt);
+          resolveVehicleToVehicleCollision(this.player, r.vehicle, 1.4, 1.4);
+        }
       }
       const srEv = stepStreetRace(this.streetRace, this.player, dt);
       if (srEv.checkpointHit) this.audio.playBeep(740, 0.08);
@@ -1056,22 +1077,95 @@ export class StreetlineGameEngine {
       if (bundle) this.syncBundle(bundle, r.vehicle, false);
     }
 
-    // Active checkpoint arch
-    let cpTarget: { x: number; z: number } | null = null;
-    if (this.streetRace) {
-      cpTarget = this.streetRace.course.waypoints[this.streetRace.playerWaypoint % this.streetRace.course.waypoints.length];
-    } else if (this.driftPro) {
-      cpTarget = this.driftPro.course.waypoints[this.driftPro.currentWaypoint % this.driftPro.course.waypoints.length];
-    } else if (this.hotPursuit && this.hotPursuit.role === 'racer') {
-      cpTarget = this.hotPursuit.course.waypoints[this.hotPursuit.playerWaypoint % this.hotPursuit.course.waypoints.length];
-    } else if (this.dragRace) {
-      cpTarget = this.dragRace.course.waypoints[1];
+    // Sync physical Drag Race rival car + Christmas Tree lights
+    if (this.dragRace && this.dragRivalMesh) {
+      const dr = this.dragRace;
+      const rz = dr.startZ - dr.rivalProgress;
+      this.dragRivalMesh.group.position.set(dr.startX - 4.2, 0, rz);
+      this.dragRivalMesh.group.rotation.y = 0;
+      for (const w of this.dragRivalMesh.wheels) {
+        w.rotation.x -= dr.rivalSpeed * 0.05;
+      }
+      // Animate red -> amber -> amber -> green staging bulbs
+      const st = dr.stagingTimer;
+      const lights = this.city.dragTreeLights;
+      if (lights.length >= 4) {
+        lights[0].opacity = dr.phase === 'staging' && st > 1.8 ? 1.0 : 0.16;
+        lights[1].opacity = dr.phase === 'staging' && st <= 1.8 && st > 0.9 ? 1.0 : 0.16;
+        lights[2].opacity = dr.phase === 'staging' && st <= 0.9 && st > 0 ? 1.0 : 0.16;
+        lights[3].opacity = dr.phase !== 'staging' ? 1.0 : 0.16;
+      }
     }
-    if (cpTarget) {
+
+    // Active oriented Checkpoint Arch + Next Checkpoint Preview Ring + 3D Asphalt Route Chevrons
+    let activeWps: Array<{ x: number; z: number }> | null = null;
+    let activeIdx = 0;
+    let isLoopRoute = false;
+    if (this.streetRace) {
+      activeWps = this.streetRace.course.waypoints;
+      activeIdx = this.streetRace.playerWaypoint % activeWps.length;
+      isLoopRoute = !this.streetRace.course.isSprint;
+    } else if (this.driftPro) {
+      activeWps = this.driftPro.course.waypoints;
+      activeIdx = this.driftPro.currentWaypoint % activeWps.length;
+    } else if (this.hotPursuit && this.hotPursuit.role === 'racer') {
+      activeWps = this.hotPursuit.course.waypoints;
+      activeIdx = this.hotPursuit.playerWaypoint % activeWps.length;
+    } else if (this.dragRace) {
+      activeWps = this.dragRace.course.waypoints;
+      activeIdx = 1;
+    }
+
+    const chevChildren = this.city.routeChevronPool.children;
+    for (const c of chevChildren) c.visible = false;
+
+    if (activeWps && activeWps.length >= 2) {
+      const cpTarget = activeWps[activeIdx];
+      const prevIdx = (activeIdx - 1 + activeWps.length) % activeWps.length;
+      const nextIdx = isLoopRoute ? (activeIdx + 1) % activeWps.length : Math.min(activeWps.length - 1, activeIdx + 1);
+      const prevWp = activeWps[prevIdx];
+      const nextWp = activeWps[nextIdx];
+
+      // Orient arch perpendicular to road direction!
+      const archYaw = Math.atan2(-(cpTarget.x - prevWp.x), -(cpTarget.z - prevWp.z));
       this.city.checkpointArch.visible = true;
       this.city.checkpointArch.position.set(cpTarget.x, 0, cpTarget.z);
+      this.city.checkpointArch.rotation.y = archYaw;
+
+      if (nextIdx !== activeIdx) {
+        this.city.nextCheckpointRing.visible = true;
+        this.city.nextCheckpointRing.position.set(nextWp.x, 0.08, nextWp.z);
+      } else {
+        this.city.nextCheckpointRing.visible = false;
+      }
+
+      // Lay glowing animated ground chevrons along the current leg -> upcoming leg
+      const scroll = (this.simTime * 28) % 24;
+      let cIdx = 0;
+      const legs: Array<[number, number, number, number]> = [
+        [this.player.x, this.player.z, cpTarget.x, cpTarget.z],
+      ];
+      if (nextIdx !== activeIdx) {
+        legs.push([cpTarget.x, cpTarget.z, nextWp.x, nextWp.z]);
+      }
+      for (const [ax, az, bx, bz] of legs) {
+        const dx = bx - ax;
+        const dz = bz - az;
+        const len = Math.hypot(dx, dz);
+        if (len < 16) continue;
+        const dirX = dx / len;
+        const dirZ = dz / len;
+        const yaw = Math.atan2(-dirX, -dirZ);
+        for (let d = 14 + (cIdx === 0 ? scroll * 0.5 : 0); d < len - 12 && cIdx < chevChildren.length; d += 22) {
+          const ch = chevChildren[cIdx++];
+          ch.visible = true;
+          ch.position.set(ax + dirX * d, 0.09, az + dirZ * d);
+          ch.rotation.set(0, yaw, 0);
+        }
+      }
     } else {
       this.city.checkpointArch.visible = false;
+      this.city.nextCheckpointRing.visible = false;
     }
 
     // Lockdown dome & Extraction Truck
@@ -1174,12 +1268,12 @@ export class StreetlineGameEngine {
   }
 
   private buildActiveEventHud(): ActiveEventHud | null {
-    if (this.streetRace) return getStreetRaceHud(this.streetRace);
+    if (this.streetRace) return getStreetRaceHud(this.streetRace, this.player);
     if (this.takeover) return getTakeoverHud(this.takeover);
     if (this.dragRace) return getDragRaceHud(this.dragRace, this.player);
-    if (this.driftPro) return getDriftProHud(this.driftPro);
+    if (this.driftPro) return getDriftProHud(this.driftPro, this.player);
     if (this.linkup) return getLinkupHud(this.linkup);
-    if (this.hotPursuit) return getHotPursuitHud(this.hotPursuit);
+    if (this.hotPursuit) return getHotPursuitHud(this.hotPursuit, this.player);
     if (this.lockdown) return getLockdownHud(this.lockdown);
     return null;
   }

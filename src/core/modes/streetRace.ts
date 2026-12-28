@@ -8,6 +8,7 @@ export interface StreetRaceState {
   playerWaypoint: number;
   playerLap: number;
   elapsed: number;
+  countdownTimer: number;
   finished: boolean;
   playerPosition: number;
   sideBetRival: string | null;
@@ -28,16 +29,22 @@ export function createStreetRace(
   const wp0 = course.waypoints[0];
   const wp1 = course.waypoints[1] ?? wp0;
   const heading = Math.atan2(-(wp1.x - wp0.x), -(wp1.z - wp0.z));
+  const fx = -Math.sin(heading);
+  const fz = -Math.cos(heading);
   const rx = Math.cos(heading);
   const rz = -Math.sin(heading);
 
+  const count = Math.min(5, Math.max(4, rivalCount));
   const racers: RacerAiState[] = [];
-  for (let i = 0; i < Math.min(5, Math.max(4, rivalCount)); i++) {
+  // Proper staggered 2x2 F1/street starting grid ahead of player's slot (no rear-ending!)
+  for (let i = 0; i < count; i++) {
     const spec = getVehicleSpec(RIVAL_CARS[i % RIVAL_CARS.length]);
     const row = Math.floor(i / 2);
     const col = i % 2 === 0 ? -1 : 1;
-    const x = wp0.x + rx * col * 4.5 + Math.sin(heading) * (8 + row * 9);
-    const z = wp0.z + rz * col * 4.5 + Math.cos(heading) * (8 + row * 9);
+    // Place rivals slightly ahead in staggered left/right lanes so player sees the whole pack immediately!
+    const forwardOff = 18 - row * 9.5;
+    const x = wp0.x + rx * col * 4.4 + fx * forwardOff;
+    const z = wp0.z + rz * col * 4.4 + fz * forwardOff;
     racers.push({
       id: `rival_${i}`,
       name: RIVAL_NAMES[i % RIVAL_NAMES.length],
@@ -49,7 +56,7 @@ export function createStreetRace(
       progress: 0,
       finished: false,
       finishTime: 0,
-      aggression: 0.9 + i * 0.035,
+      aggression: 0.88 + i * 0.035,
     });
   }
 
@@ -59,8 +66,9 @@ export function createStreetRace(
     playerWaypoint: 1,
     playerLap: 0,
     elapsed: 0,
+    countdownTimer: 2.7,
     finished: false,
-    playerPosition: racers.length + 1,
+    playerPosition: count + 1,
     sideBetRival,
     sideBetAmount,
     result: null,
@@ -69,6 +77,21 @@ export function createStreetRace(
 
 export function stepStreetRace(state: StreetRaceState, player: VehicleState, dt: number): { checkpointHit: boolean; completed: boolean } {
   if (state.finished) return { checkpointHit: false, completed: true };
+
+  // Clean grid countdown before race goes green
+  if (state.countdownTimer > 0) {
+    state.countdownTimer = Math.max(0, state.countdownTimer - dt);
+    player.vx = 0;
+    player.vz = 0;
+    player.speed = 0;
+    for (const r of state.racers) {
+      r.vehicle.vx = 0;
+      r.vehicle.vz = 0;
+      r.vehicle.speed = 0;
+    }
+    return { checkpointHit: false, completed: false };
+  }
+
   state.elapsed += dt;
 
   const wps = state.course.waypoints;
@@ -76,7 +99,7 @@ export function stepStreetRace(state: StreetRaceState, player: VehicleState, dt:
   const dist = Math.hypot(target.x - player.x, target.z - player.z);
   let checkpointHit = false;
 
-  if (dist < 30) {
+  if (dist < 34) {
     checkpointHit = true;
     state.playerWaypoint++;
     if (state.playerWaypoint >= wps.length) {
@@ -92,7 +115,9 @@ export function stepStreetRace(state: StreetRaceState, player: VehicleState, dt:
   const playerProgress = state.playerLap * wps.length + state.playerWaypoint - dist * 0.001;
   let pos = 1;
   for (const r of state.racers) {
-    if (r.lap >= state.course.laps && !r.finished) {
+    const aiDoneSprint = state.course.isSprint && r.finished;
+    const aiDoneCircuit = !state.course.isSprint && r.lap >= state.course.laps;
+    if ((aiDoneSprint || aiDoneCircuit) && !r.finished) {
       r.finished = true;
       r.finishTime = state.elapsed;
     }
@@ -134,13 +159,19 @@ export function stepStreetRace(state: StreetRaceState, player: VehicleState, dt:
   return { checkpointHit, completed: false };
 }
 
-export function getStreetRaceHud(state: StreetRaceState): ActiveEventHud {
+export function getStreetRaceHud(state: StreetRaceState, player?: VehicleState): ActiveEventHud {
+  const wps = state.course.waypoints;
+  const nextWp = wps[state.playerWaypoint % wps.length];
+  const dist = player && nextWp ? Math.round(Math.hypot(nextWp.x - player.x, nextWp.z - player.z)) : undefined;
   return {
     mode: 'streetRace',
     title: state.course.name,
-    objective: state.course.isSprint
-      ? `Checkpoint ${state.playerWaypoint}/${state.course.waypoints.length}`
-      : `Lap ${Math.min(state.course.laps, state.playerLap + 1)}/${state.course.laps}`,
+    objective:
+      state.countdownTimer > 0
+        ? `LAUNCH IN ${Math.ceil(state.countdownTimer)}...`
+        : state.course.isSprint
+          ? `Checkpoint ${state.playerWaypoint}/${wps.length}`
+          : `Lap ${Math.min(state.course.laps, state.playerLap + 1)}/${state.course.laps}`,
     timerSec: state.elapsed,
     position: state.playerPosition,
     totalRacers: state.racers.length + 1,
@@ -148,5 +179,10 @@ export function getStreetRaceHud(state: StreetRaceState): ActiveEventHud {
     totalLaps: state.course.laps,
     sideBetRival: state.sideBetRival ?? undefined,
     sideBetAmount: state.sideBetAmount || undefined,
+    countdownSec: state.countdownTimer,
+    routeWaypoints: wps,
+    nextWaypointIndex: state.playerWaypoint % wps.length,
+    nextCheckpointDist: dist,
+    routeIsLoop: !state.course.isSprint,
   };
 }

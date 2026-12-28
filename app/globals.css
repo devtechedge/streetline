@@ -83,14 +83,30 @@ input[type="range"].sl-slider::-moz-range-thumb {
   }
 }
 
-/* Scrollbar styling for Garage / Map drawers */
-.sl-scroll::-webkit-scrollbar {
+/* Overlay hover-reveal scrollbars on inner panes (html/body stay native) */
+:where(main, section, aside, div, ul, ol, pre):not(html):not(body) {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+:where(main, section, aside, div, ul, ol, pre):not(html):not(body):hover,
+:where(main, section, aside, div, ul, ol, pre):not(html):not(body):focus-within {
+  scrollbar-color: rgba(245, 208, 0, 0.55) transparent;
+}
+:where(main, section, aside, div, ul, ol, pre):not(html):not(body)::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
-.sl-scroll::-webkit-scrollbar-track {
-  background: rgba(255, 255, 255, 0.04);
+:where(main, section, aside, div, ul, ol, pre):not(html):not(body)::-webkit-scrollbar-track {
+  background: transparent;
 }
-.sl-scroll::-webkit-scrollbar-thumb {
-  background: rgba(245, 208, 0, 0.45);
+:where(main, section, aside, div, ul, ol, pre):not(html):not(body)::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 3px;
+}
+:where(main, section, aside, div, ul, ol, pre):not(html):not(body):hover::-webkit-scrollbar-thumb,
+:where(main, section, aside, div, ul, ol, pre):not(html):not(body):focus-within::-webkit-scrollbar-thumb {
+  background: rgba(245, 208, 0, 0.55);
+}
+:where(main, section, aside, div, ul, ol, pre)::-webkit-scrollbar-button {
+  display: none;
 }

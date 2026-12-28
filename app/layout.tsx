@@ -5,11 +5,16 @@ export const metadata: Metadata = {
   title: 'STREETLINE: OVERDRIVE',
   description:
     '3D arcade street racing across Bayshore with 7 modes, Heat 1-5 police pursuits, deep vehicle customization, and procedural WebGL2 graphics and audio.',
+  alternates: { canonical: '/' },
+  icons: {
+    icon: [{ url: '/favicon.svg', type: 'image/svg+xml' }, { url: '/favicon.ico', sizes: 'any' }],
+  },
   openGraph: {
     title: 'STREETLINE: OVERDRIVE',
     description:
       '3D arcade street racing across Bayshore with 7 modes, Heat 1-5 police pursuits, deep vehicle customization, and procedural WebGL2 graphics and audio.',
     type: 'website',
+    images: ['/social-preview.png'],
   },
   twitter: {
     card: 'summary_large_image',

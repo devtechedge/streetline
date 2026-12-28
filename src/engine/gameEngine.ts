@@ -1247,7 +1247,7 @@ export class StreetlineGameEngine {
     if (isPlayer) {
       const braking = this.keys.has('KeyS') || this.keys.has('ArrowDown');
       bundle.taillightMat.emissiveIntensity = braking ? 5.2 : 2.2;
-      const boosting = v.nitrous.burstActiveTimer > 0 || (this.keys.has('ShiftLeft') && v.nitrous.reserve > 2);
+      const boosting = v.nitrous.burstActiveTimer > 0 || ((this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) && v.nitrous.standard > 2);
       const isBurst = v.nitrous.burstActiveTimer > 0;
       const flameColor = isBurst && v.nitrous.burstActiveTier === 3 ? '#38d9ff' : isBurst ? '#ff8822' : '#58a8ff';
       for (const fl of bundle.exhaustFlames) {

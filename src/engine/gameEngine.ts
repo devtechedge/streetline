@@ -25,6 +25,7 @@ import {
   createDefaultCustomization,
   getVehicleSpec,
 } from '../core/customize';
+import { GamepadBindings, loadGamepadBindings } from '../core/gamepad';
 import {
   FIXED_DT,
   MAX_FRAME_DT,
@@ -144,6 +145,10 @@ export class StreetlineGameEngine {
   private resizeObserver: ResizeObserver;
   private lastSpeedTrapHit: Record<string, number> = {};
   private lastResult: ModeResultSummary | null = null;
+  private gamepadBindings: GamepadBindings = loadGamepadBindings();
+  private gamepadBurstWasPressed = false;
+  private gamepadShiftUpWasPressed = false;
+  private gamepadShiftDownWasPressed = false;
 
   constructor(container: HTMLElement, initialSave: SaveDataV1, callbacks: EngineCallbacks) {
     this.save = initialSave;
@@ -259,6 +264,23 @@ export class StreetlineGameEngine {
     if (patch.techJustPressed?.spikeStrip) this.edgeSpike = true;
     if (patch.techJustPressed?.emp) this.edgeEmp = true;
     if (patch.techJustPressed?.esf) this.edgeEsf = true;
+  }
+
+  public setGamepadBindings(bindings: GamepadBindings): void {
+    this.gamepadBindings = bindings;
+  }
+
+  public getCanvas(): HTMLCanvasElement {
+    return this.renderer.renderer.domElement;
+  }
+
+  public capturePhotoDataUrl(): string | null {
+    try {
+      this.renderer.render();
+      return this.renderer.renderer.domElement.toDataURL('image/png');
+    } catch {
+      return null;
+    }
   }
 
   public setPhase(phase: GamePhase): void {
@@ -616,20 +638,28 @@ export class StreetlineGameEngine {
     if (this.keys.has('Space')) inp.handbrake = true;
     if (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) inp.nitrous = true;
 
-    // Standard Gamepad API polling
+    // Standard Gamepad API polling (respects user-remapped bindings)
     const pads = typeof navigator !== 'undefined' && navigator.getGamepads ? navigator.getGamepads() : [];
     const pad = pads?.[0];
     if (pad) {
-      const rt = pad.buttons[7]?.value ?? 0;
-      const lt = pad.buttons[6]?.value ?? 0;
+      const b = this.gamepadBindings;
+      const rt = pad.buttons[b.throttle]?.value ?? 0;
+      const lt = pad.buttons[b.brake]?.value ?? 0;
       const lx = Math.abs(pad.axes[0] ?? 0) > 0.14 ? (pad.axes[0] ?? 0) : 0;
       if (rt > 0.05) inp.throttle = Math.max(inp.throttle, rt);
       if (lt > 0.05) inp.brake = Math.max(inp.brake, lt);
       if (Math.abs(lx) > 0.14) inp.steer = lx;
-      if (pad.buttons[0]?.pressed) inp.handbrake = true;
-      if (pad.buttons[1]?.pressed) this.edgeBurst = true;
-      if (pad.buttons[5]?.pressed) this.edgeShiftUp = true;
-      if (pad.buttons[4]?.pressed) inp.nitrous = true;
+      if (pad.buttons[b.handbrake]?.pressed) inp.handbrake = true;
+      if (pad.buttons[b.nitrous]?.pressed) inp.nitrous = true;
+      const burstDown = Boolean(pad.buttons[b.burst]?.pressed);
+      if (burstDown && !this.gamepadBurstWasPressed) this.edgeBurst = true;
+      this.gamepadBurstWasPressed = burstDown;
+      const shiftUpDown = Boolean(pad.buttons[b.shiftUp]?.pressed);
+      if (shiftUpDown && !this.gamepadShiftUpWasPressed) this.edgeShiftUp = true;
+      this.gamepadShiftUpWasPressed = shiftUpDown;
+      const shiftDownDown = Boolean(pad.buttons[b.shiftDown]?.pressed);
+      if (shiftDownDown && !this.gamepadShiftDownWasPressed) this.edgeShiftDown = true;
+      this.gamepadShiftDownWasPressed = shiftDownDown;
     }
 
     // Touch controls overlay merge

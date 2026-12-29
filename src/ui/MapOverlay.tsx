@@ -1,9 +1,20 @@
 'use client';
 
-import React, { useState } from 'react';
-import { X, Flag, Flame, Shield, Sun, Sunset, Moon, Zap, Trophy, CheckCircle2, Settings, RotateCcw } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { X, Flag, Flame, Shield, Sun, Sunset, Moon, Zap, Trophy, CheckCircle2, Settings, RotateCcw, Gamepad2 } from 'lucide-react';
 import { GameModeId, GraphicsQuality, HotPursuitRole, SaveDataV1, TimeOfDay } from '../core/types';
 import { RIVAL_SIDE_BETS, claimContract, claimSpeedPassTier, getSpeedPassReward } from '../core/economy';
+import {
+  GAMEPAD_ACTIONS,
+  GamepadAction,
+  GamepadBindings,
+  MAX_GAMEPAD_BUTTON_INDEX,
+  formatGamepadButton,
+  loadGamepadBindings,
+  resetGamepadBindings,
+  saveGamepadBindings,
+} from '../core/gamepad';
+import { ThemeToggle } from './ThemeToggle';
 
 type MapTab = 'events' | 'contracts' | 'pass' | 'settings';
 
@@ -20,13 +31,38 @@ interface MapOverlayProps {
   ) => void;
   onUpdateSave: (next: SaveDataV1) => void;
   onResetSave: () => void;
+  onGamepadBindingsChange?: (bindings: GamepadBindings) => void;
   onClose: () => void;
 }
 
-export function MapOverlay({ save, onLaunchMode, onUpdateSave, onResetSave, onClose }: MapOverlayProps) {
+export function MapOverlay({ save, onLaunchMode, onUpdateSave, onResetSave, onGamepadBindingsChange, onClose }: MapOverlayProps) {
   const [tab, setTab] = useState<MapTab>('events');
   const [selectedBet, setSelectedBet] = useState<string>('');
   const [hpRole, setHpRole] = useState<HotPursuitRole>(save.hotPursuitRole);
+  const [padBindings, setPadBindings] = useState<GamepadBindings>(() => loadGamepadBindings());
+  const [listeningAction, setListeningAction] = useState<GamepadAction | null>(null);
+
+  useEffect(() => {
+    if (!listeningAction) return;
+    let rafId = 0;
+    const poll = () => {
+      const pads = typeof navigator !== 'undefined' && navigator.getGamepads ? navigator.getGamepads() : [];
+      const pad = pads?.[0];
+      if (pad) {
+        const pressedIdx = pad.buttons.findIndex((btn) => btn?.pressed || (btn?.value ?? 0) > 0.65);
+        if (pressedIdx >= 0 && pressedIdx <= MAX_GAMEPAD_BUTTON_INDEX) {
+          const next = saveGamepadBindings({ ...padBindings, [listeningAction]: pressedIdx });
+          setPadBindings(next);
+          onGamepadBindingsChange?.(next);
+          setListeningAction(null);
+          return;
+        }
+      }
+      rafId = window.requestAnimationFrame(poll);
+    };
+    rafId = window.requestAnimationFrame(poll);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [listeningAction, padBindings, onGamepadBindingsChange]);
 
   const activeBet = RIVAL_SIDE_BETS.find((b) => b.id === selectedBet);
 
@@ -75,14 +111,17 @@ export function MapOverlay({ save, onLaunchMode, onUpdateSave, onResetSave, onCl
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close Map"
-            className="w-9 h-9 bg-white/10 hover:bg-[#f5d000] hover:text-[#0c0e12] flex items-center justify-center cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <ThemeToggle />
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close Map"
+              className="w-9 h-9 bg-white/10 hover:bg-[#f5d000] hover:text-[#0c0e12] flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Navigation Tabs */}
@@ -382,6 +421,66 @@ export function MapOverlay({ save, onLaunchMode, onUpdateSave, onResetSave, onCl
                   >
                     <RotateCcw className="w-3.5 h-3.5" /> Reset Save Progress
                   </button>
+                </div>
+              </div>
+
+              <div className="md:col-span-2 pt-3 border-t border-white/10">
+                <div className="flex items-center justify-between mb-2">
+                  <div className="inline-flex items-center gap-1.5 text-slate-300 font-display uppercase text-xs">
+                    <Gamepad2 className="w-4 h-4 text-[#00f0ff]" /> Gamepad Button Remap
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = resetGamepadBindings();
+                      setPadBindings(next);
+                      onGamepadBindingsChange?.(next);
+                      setListeningAction(null);
+                    }}
+                    className="px-2.5 py-1 text-[10px] font-display uppercase border border-white/15 hover:bg-white/10 cursor-pointer"
+                  >
+                    Reset Defaults
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
+                  {GAMEPAD_ACTIONS.map(({ id, label }) => {
+                    const isListening = listeningAction === id;
+                    return (
+                      <div
+                        key={id}
+                        className="flex items-center justify-between gap-2 bg-black/45 border border-white/10 px-2.5 py-1.5"
+                      >
+                        <span className="text-[11px] truncate">{label}</span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            data-testid={`remap-${id}`}
+                            onClick={() => setListeningAction(isListening ? null : id)}
+                            className={`px-2 py-1 text-[10px] font-display uppercase border cursor-pointer ${
+                              isListening
+                                ? 'bg-[#f5d000] text-[#0c0e12] border-[#f5d000]'
+                                : 'bg-black/60 text-[#00f0ff] border-white/15 hover:border-[#f5d000]'
+                            }`}
+                          >
+                            {isListening ? 'Press btn...' : formatGamepadButton(padBindings[id])}
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Cycle ${label} button`}
+                            onClick={() => {
+                              const nextIdx = (padBindings[id] + 1) % (MAX_GAMEPAD_BUTTON_INDEX + 1);
+                              const next = saveGamepadBindings({ ...padBindings, [id]: nextIdx });
+                              setPadBindings(next);
+                              onGamepadBindingsChange?.(next);
+                            }}
+                            className="px-1.5 py-1 text-[10px] border border-white/15 hover:bg-white/10 cursor-pointer"
+                          >
+                            +
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             </div>

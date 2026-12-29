@@ -17,12 +17,66 @@ function StreetlineShell() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<StreetlineGameEngine | null>(null);
   const phaseRef = useRef<GamePhase>('title');
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const recordedChunksRef = useRef<Blob[]>([]);
 
   const [save, setSave] = useState<SaveDataV1>(() => loadSaveData());
   const [phase, setPhase] = useState<GamePhase>('title');
   const [hud, setHud] = useState<HudSnapshot | null>(null);
   const [world, setWorld] = useState<BayshoreWorld | null>(null);
   const [result, setResult] = useState<ModeResultSummary | null>(null);
+  const [isRecording, setIsRecording] = useState(false);
+
+  const recordingSupported =
+    typeof window !== 'undefined' && typeof MediaRecorder !== 'undefined' && typeof HTMLCanvasElement.prototype.captureStream === 'function';
+
+  const handleCapturePhoto = useCallback((): boolean => {
+    const dataUrl = engineRef.current?.capturePhotoDataUrl();
+    if (!dataUrl) return false;
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    a.download = `streetline-photo-${Date.now()}.png`;
+    a.click();
+    return true;
+  }, []);
+
+  const handleToggleRecord = useCallback(() => {
+    if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+      recorderRef.current.stop();
+      setIsRecording(false);
+      return;
+    }
+    const canvas = engineRef.current?.getCanvas();
+    if (!canvas || typeof canvas.captureStream !== 'function' || typeof MediaRecorder === 'undefined') return;
+    try {
+      const stream = canvas.captureStream(30);
+      const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+        ? 'video/webm;codecs=vp9'
+        : 'video/webm';
+      const recorder = new MediaRecorder(stream, { mimeType });
+      recordedChunksRef.current = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) recordedChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = () => {
+        const blob = new Blob(recordedChunksRef.current, { type: 'video/webm' });
+        if (blob.size > 0) {
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `streetline-clip-${Date.now()}.webm`;
+          a.click();
+          window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+        }
+        stream.getTracks().forEach((t) => t.stop());
+      };
+      recorder.start();
+      recorderRef.current = recorder;
+      setIsRecording(true);
+    } catch {
+      setIsRecording(false);
+    }
+  }, []);
 
   useEffect(() => {
     phaseRef.current = phase;
@@ -33,6 +87,28 @@ function StreetlineShell() {
     persistSaveData(next);
     engineRef.current?.updateSave(next, rebuildMesh);
   }, []);
+
+  const handleImportBuildCode = useCallback(
+    (code: string): boolean => {
+      const decoded = decodeBuildCode(code);
+      if (!decoded) return false;
+      const next: SaveDataV1 = {
+        ...save,
+        selectedVehicleId: save.ownedVehicleIds.includes(decoded.vehicleId)
+          ? decoded.vehicleId
+          : save.selectedVehicleId,
+        customizations: {
+          ...save.customizations,
+          [decoded.vehicleId]: decoded.customization,
+        },
+      };
+      applySave(next, true);
+      setPhase('garage');
+      engineRef.current?.setPhase('garage');
+      return true;
+    },
+    [save, applySave]
+  );
 
   const handleOpenGarage = useCallback(() => {
     setPhase('garage');
@@ -115,9 +191,11 @@ function StreetlineShell() {
     };
   }, [handleOpenGarage, handleOpenMap, handleTogglePause]);
 
-  // Title Enter/Space quick-start handshake
+  // Title Enter/Space quick-start handshake (ignore text inputs such as Paste Build Code)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const targetTag = (e.target as HTMLElement | null)?.tagName;
+      if (targetTag === 'INPUT' || targetTag === 'TEXTAREA') return;
       if (phaseRef.current === 'title' && (e.code === 'Enter' || e.code === 'Space')) {
         e.preventDefault();
         (document.activeElement as HTMLElement | null)?.blur?.();
@@ -163,6 +241,7 @@ function StreetlineShell() {
           }}
           onGarage={handleOpenGarage}
           onLockdown={() => handleLaunchMode('lockdown')}
+          onImportBuildCode={handleImportBuildCode}
         />
       )}
 
@@ -212,6 +291,7 @@ function StreetlineShell() {
             const fresh = resetSaveData();
             applySave(fresh, true);
           }}
+          onGamepadBindingsChange={(bindings) => engineRef.current?.setGamepadBindings(bindings)}
           onClose={() => {
             const next: GamePhase = hud?.mode === 'freeRoam' ? 'playing' : 'playing';
             engineRef.current?.setPhase(next);
@@ -240,6 +320,10 @@ function StreetlineShell() {
             engineRef.current?.setPhase('title');
             setPhase('title');
           }}
+          onCapturePhoto={handleCapturePhoto}
+          isRecording={isRecording}
+          recordingSupported={recordingSupported}
+          onToggleRecord={handleToggleRecord}
         />
       )}
 

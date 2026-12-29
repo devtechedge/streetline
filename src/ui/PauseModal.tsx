@@ -1,8 +1,9 @@
 'use client';
 
-import React from 'react';
-import { Play, RotateCcw, Home, Wrench, Map, Trophy, AlertTriangle } from 'lucide-react';
+import React, { useState } from 'react';
+import { Play, RotateCcw, Home, Wrench, Map, Trophy, AlertTriangle, Camera, Video, Square } from 'lucide-react';
 import { ModeResultSummary } from '../core/types';
+import { ThemeToggle } from './ThemeToggle';
 
 interface PauseModalProps {
   onResume: () => void;
@@ -10,13 +11,32 @@ interface PauseModalProps {
   onGarage: () => void;
   onMap: () => void;
   onTitle: () => void;
+  onCapturePhoto?: () => boolean;
+  isRecording?: boolean;
+  recordingSupported?: boolean;
+  onToggleRecord?: () => void;
 }
 
-export function PauseModal({ onResume, onRestart, onGarage, onMap, onTitle }: PauseModalProps) {
+export function PauseModal({
+  onResume,
+  onRestart,
+  onGarage,
+  onMap,
+  onTitle,
+  onCapturePhoto,
+  isRecording = false,
+  recordingSupported = false,
+  onToggleRecord,
+}: PauseModalProps) {
+  const [photoMsg, setPhotoMsg] = useState('');
+
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/65 p-4">
       <div className="hud-panel w-full max-w-sm p-6">
-        <h2 className="font-display text-3xl italic text-[#f5d000] uppercase mb-1">Paused</h2>
+        <div className="flex items-start justify-between gap-2 mb-1">
+          <h2 className="font-display text-3xl italic text-[#f5d000] uppercase leading-none">Paused</h2>
+          <ThemeToggle />
+        </div>
         <p className="text-xs font-telemetry text-slate-400 mb-5">BAYSHORE SESSION SUSPENDED</p>
         <div className="flex flex-col gap-2.5">
           <button
@@ -57,6 +77,47 @@ export function PauseModal({ onResume, onRestart, onGarage, onMap, onTitle }: Pa
               </span>
             </button>
           </div>
+          {(onCapturePhoto || onToggleRecord) && (
+            <div className="grid grid-cols-2 gap-2.5">
+              {onCapturePhoto && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const ok = onCapturePhoto();
+                    setPhotoMsg(ok ? 'Saved PNG snapshot!' : 'Snapshot unavailable');
+                  }}
+                  className="bg-[#151a24] hover:bg-[#1e2636] text-white font-display text-[11px] uppercase py-2 border border-white/15 cursor-pointer inline-flex items-center justify-center gap-1.5"
+                >
+                  <Camera className="w-3.5 h-3.5 text-[#10b981]" /> Photo PNG
+                </button>
+              )}
+              {onToggleRecord && (
+                <button
+                  type="button"
+                  disabled={!recordingSupported && !isRecording}
+                  onClick={onToggleRecord}
+                  className={`font-display text-[11px] uppercase py-2 border inline-flex items-center justify-center gap-1.5 ${
+                    isRecording
+                      ? 'bg-[#ff1f5a] text-white border-[#ff1f5a] cursor-pointer'
+                      : recordingSupported
+                        ? 'bg-[#151a24] hover:bg-[#1e2636] text-white border-white/15 cursor-pointer'
+                        : 'bg-[#151a24]/50 text-slate-400 border-white/10 cursor-not-allowed'
+                  }`}
+                >
+                  {isRecording ? (
+                    <>
+                      <Square className="w-3 h-3 fill-current" /> Save WebM
+                    </>
+                  ) : (
+                    <>
+                      <Video className="w-3.5 h-3.5 text-[#ff5f00]" /> Record Clip
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+          )}
+          {photoMsg && <p className="text-[11px] font-telemetry text-[#10b981] text-center">{photoMsg}</p>}
           <button
             type="button"
             onClick={onTitle}

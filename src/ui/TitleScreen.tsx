@@ -1,7 +1,8 @@
 'use client';
 
-import React from 'react';
-import { Play, Map, Wrench, ShieldAlert } from 'lucide-react';
+import React, { useState } from 'react';
+import { Play, Map, Wrench, ShieldAlert, Share2, Check } from 'lucide-react';
+import { ThemeToggle } from './ThemeToggle';
 
 interface TitleScreenProps {
   bankedCash: number;
@@ -12,6 +13,7 @@ interface TitleScreenProps {
   onPlayEvent: () => void;
   onGarage: () => void;
   onLockdown: () => void;
+  onImportBuildCode?: (code: string) => boolean;
 }
 
 export function TitleScreen({
@@ -23,15 +25,34 @@ export function TitleScreen({
   onPlayEvent,
   onGarage,
   onLockdown,
+  onImportBuildCode,
 }: TitleScreenProps) {
+  const [showBuildBox, setShowBuildBox] = useState(false);
+  const [buildCode, setBuildCode] = useState('');
+  const [buildMsg, setBuildMsg] = useState('');
+
+  const handleApplyBuild = () => {
+    if (!onImportBuildCode) return;
+    const ok = onImportBuildCode(buildCode.trim());
+    if (ok) {
+      setBuildMsg('Build imported! Opening Garage...');
+      setBuildCode('');
+    } else {
+      setBuildMsg('Invalid SL1 build code');
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between p-6 md:p-10 bg-gradient-to-r from-[#090b10]/85 via-[#090b10]/35 to-transparent">
-      {/* Top quiet stats row */}
-      <div className="flex items-center justify-between text-xs font-telemetry tracking-wide text-slate-200 hud-text-stroke">
-        <span>
+      {/* Top quiet stats row + theme toggle */}
+      <div className="flex items-center justify-between gap-2 text-xs font-telemetry tracking-wide text-slate-200 hud-text-stroke">
+        <span className="truncate min-w-0">
           BAYSHORE · {vehicleName} · {tier} {pi}
         </span>
-        <span className="text-[#f5d000] font-bold">${bankedCash.toLocaleString()}</span>
+        <div className="flex items-center gap-2.5 pointer-events-auto shrink-0">
+          <span className="text-[#f5d000] font-bold">${bankedCash.toLocaleString()}</span>
+          <ThemeToggle />
+        </div>
       </div>
 
       {/* Left-third negative space bespoke SVG title lockup & primary CTAs */}
@@ -117,6 +138,49 @@ export function TitleScreen({
             </span>
           </button>
         </div>
+
+        {onImportBuildCode && (
+          <div className="mt-2">
+            {!showBuildBox ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowBuildBox(true);
+                  setBuildMsg('');
+                }}
+                className="inline-flex items-center gap-1.5 text-[11px] font-telemetry uppercase text-slate-200 hover:text-[#f5d000] hud-text-stroke cursor-pointer"
+              >
+                <Share2 className="w-3.5 h-3.5 text-[#00f0ff]" /> Paste Build Code
+              </button>
+            ) : (
+              <div className="hud-panel max-w-md p-2.5 flex flex-col gap-1.5">
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    placeholder="Paste SL1:... build code"
+                    aria-label="Build code"
+                    value={buildCode}
+                    onChange={(e) => setBuildCode(e.target.value)}
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if (e.key === 'Enter') handleApplyBuild();
+                      if (e.key === 'Escape') setShowBuildBox(false);
+                    }}
+                    className="flex-1 min-w-0 bg-black/60 border border-white/20 px-2.5 py-1.5 text-[11px] font-telemetry text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleApplyBuild}
+                    className="px-3 py-1.5 bg-[#10b981] text-[#0c0e12] text-[11px] font-display uppercase inline-flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    <Check className="w-3.5 h-3.5" /> Apply
+                  </button>
+                </div>
+                {buildMsg && <div className="text-[11px] font-telemetry text-[#f5d000]">{buildMsg}</div>}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Flat borderless inline control hint */}

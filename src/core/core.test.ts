@@ -17,6 +17,8 @@ import {
   activateEsfShield,
   createPursuitTechSlots,
   deploySpikeStrip,
+  findEmpTarget,
+  stepEmpLock,
   stepSpikeStrips,
 } from './pursuitTech';
 import {
@@ -324,4 +326,93 @@ test('garage showroom camera frames every vehicle cleanly above the bottom dock'
       );
     }
   }
+});
+
+test('EMP lock-on and spike strips use true 2D distance for units ahead and behind', () => {
+  const spec = getVehicleSpec('solara_sc');
+  // Heading 0 drives toward -Z
+  const player = createVehicleState('player', spec, 0, 0, 0);
+  const copBehind = createVehicleState('cop_behind', spec, 0, 20, 0);
+  const copTooFar = createVehicleState('cop_far', spec, 0, -120, 0);
+  const copSide = createVehicleState('cop_side', spec, 25, -10, 0);
+  const copAhead = createVehicleState('cop_ahead', spec, 0, -35, 0);
+
+  // Target strictly behind or beyond range must never acquire lock
+  assert.equal(findEmpTarget(player, [copBehind, copTooFar, copSide]), null);
+  // Target ahead in forward cone within range acquires lock
+  const locked = findEmpTarget(player, [copBehind, copTooFar, copSide, copAhead]);
+  assert.equal(locked?.id, 'cop_ahead');
+
+  // Lock breaks if target moves beyond 1.2x range
+  const slots = createPursuitTechSlots();
+  stepEmpLock(player, slots[1], true, [copAhead], 0.1);
+  assert.equal(slots[1].lockTargetId, 'cop_ahead');
+  copAhead.z = -150;
+  stepEmpLock(player, slots[1], false, [copAhead], 0.1);
+  assert.equal(slots[1].lockTargetId, null);
+
+  // Spike strip deployed behind player must not hit a unit 30m ahead or 30m behind
+  const stripHazards: ReturnType<typeof deploySpikeStrip>[] = [];
+  const strip = deploySpikeStrip(player, slots[0], stripHazards as never, 1);
+  assert.ok(strip !== null);
+  const farAhead = createVehicleState('far_ahead', spec, 0, -30, 0);
+  const farBehind = createVehicleState('far_behind', spec, 0, 30, 0);
+  const hits = stepSpikeStrips([strip], [farAhead, farBehind], 1 / 60);
+  assert.equal(hits.length, 0);
+  assert.equal(farAhead.puncturedTimer, 0);
+  assert.equal(farBehind.puncturedTimer, 0);
+});
+
+test('economy edge cases clamp heat multipliers, cash, and Speed Pass claims', () => {
+  assert.equal(heatMultiplier(-3), 1.0);
+  assert.equal(heatMultiplier(0), 1.0);
+  assert.equal(heatMultiplier(5), 2.25);
+  assert.equal(heatMultiplier(99), 2.25);
+
+  const save = createDefaultSave();
+  const initial = save.bankedCash;
+  save.unbankedCash = -500;
+  const banked = bankSessionCash(save, -200);
+  assert.equal(banked, 0);
+  assert.equal(save.bankedCash, initial);
+  assert.equal(save.unbankedCash, 0);
+
+  // Out-of-bounds and duplicate claims return 0
+  assert.equal(claimSpeedPassTier(save, 0), 0);
+  assert.equal(claimSpeedPassTier(save, 99), 0);
+  save.speedPassTier = 2;
+  const firstClaim = claimSpeedPassTier(save, 2);
+  assert.ok(firstClaim > 0);
+  assert.equal(claimSpeedPassTier(save, 2), 0);
+});
+
+test('migrateSave recovers from garbage, NaN, Infinity, and out-of-range values', () => {
+  assert.equal(migrateSave(null).ownedVehicleIds.includes('solara_sc'), true);
+  assert.equal(migrateSave('truncated{json').bankedCash, createDefaultSave().bankedCash);
+
+  const recovered = migrateSave({
+    bankedCash: Number.NaN,
+    unbankedCash: Number.POSITIVE_INFINITY,
+    totalEarned: -1000,
+    weekDay: 99,
+    weekNumber: -4,
+    speedPassXp: Number.NaN,
+    speedPassTier: 999,
+    selectedVehicleId: 'ghost_car',
+    ownedVehicleIds: ['fake_id', 123 as unknown as string],
+    claimedPassTiers: ['bad' as unknown as number, 1],
+    hotPursuitRole: 'hacker',
+  });
+  assert.equal(recovered.bankedCash, createDefaultSave().bankedCash);
+  assert.equal(recovered.unbankedCash, 0);
+  assert.equal(recovered.totalEarned, 0);
+  assert.equal(recovered.weekDay, 7);
+  assert.equal(recovered.weekNumber, 1);
+  assert.equal(recovered.speedPassXp, 0);
+  assert.equal(recovered.speedPassTier, 30);
+  assert.ok(recovered.ownedVehicleIds.includes('solara_sc'));
+  assert.ok(recovered.ownedVehicleIds.includes('apex_r1000'));
+  assert.equal(recovered.selectedVehicleId, 'solara_sc');
+  assert.deepEqual(recovered.claimedPassTiers, [1]);
+  assert.equal(recovered.hotPursuitRole, 'racer');
 });

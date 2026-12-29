@@ -1268,41 +1268,138 @@ export function createSkyEnvironmentMap(
 }
 
 /**
- * Feathered sunlit coastal palm frond alpha texture (no harsh black silhouette cutout!)
+ * Airy sunlit coastal palm frond alpha texture (fine individual leaflets, warm golden-olive tips)
  */
 export function createPalmFrondTexture(): THREE.CanvasTexture {
-  const w = 128;
-  const h = 256;
+  const w = 256;
+  const h = 512;
   const c = document.createElement('canvas');
   c.width = w; c.height = h;
   const ctx = c.getContext('2d')!;
   ctx.clearRect(0, 0, w, h);
 
-  // Tapered olive-green spine
-  ctx.strokeStyle = '#53683b';
-  ctx.lineWidth = 4;
-  ctx.beginPath(); ctx.moveTo(w / 2, h); ctx.lineTo(w / 2, 10); ctx.stroke();
+  // Tapered olive-green central rachis (spine)
+  const spineGrad = ctx.createLinearGradient(0, h, 0, 12);
+  spineGrad.addColorStop(0, '#4f462e');
+  spineGrad.addColorStop(0.4, '#56693a');
+  spineGrad.addColorStop(1, '#7a8f49');
+  ctx.strokeStyle = spineGrad;
+  ctx.lineWidth = 6;
+  ctx.beginPath(); ctx.moveTo(w / 2, h); ctx.lineTo(w / 2, 14); ctx.stroke();
 
-  // Soft feathery alternating leaflets with sunlit emerald/olive gradient
-  for (let y = 18; y < h - 14; y += 7.5) {
-    const t = (y - 18) / (h - 32);
-    const span = Math.sin(t * Math.PI) * 58 + 5;
-    const g = 88 + Math.floor((1 - t) * 44);
-    const r = 48 + Math.floor((1 - t) * 28);
-    ctx.strokeStyle = `rgb(${r}, ${g}, 40)`;
-    ctx.lineWidth = 3.8;
+  const rng = mulberry32(4421);
+  // Dense slender feathery leaflets with varied length & sunset-kissed emerald/olive tips
+  for (let y = 20; y < h - 22; y += 6.2) {
+    const t = (y - 20) / (h - 42); // 0 tip -> 1 base
+    const env = Math.pow(Math.sin(Math.min(1, t) * Math.PI), 0.72);
+    const span = env * 116 + 10;
+    const g = Math.floor(82 + (1 - t) * 48 + rng() * 16);
+    const r = Math.floor(42 + (1 - t) * 42 + rng() * 12);
+    const b = Math.floor(24 + rng() * 12);
+
     ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(w / 2, y);
-    ctx.quadraticCurveTo(w / 2 - span * 0.55, y - 6, w / 2 - span, y + 8);
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.moveTo(w / 2, y);
-    ctx.quadraticCurveTo(w / 2 + span * 0.55, y - 6, w / 2 + span, y + 8);
-    ctx.stroke();
+    for (const side of [-1, 1]) {
+      const jit = (rng() - 0.5) * 14;
+      const tipX = w / 2 + side * (span + jit);
+      const tipY = y + 14 + t * 18 + (rng() - 0.5) * 6;
+      const lg = ctx.createLinearGradient(w / 2, y, tipX, tipY);
+      lg.addColorStop(0, `rgb(${Math.max(18, r - 18)}, ${Math.max(40, g - 22)}, ${b})`);
+      lg.addColorStop(0.7, `rgb(${r}, ${g}, ${b})`);
+      lg.addColorStop(1, `rgb(${Math.min(190, r + 32)}, ${Math.min(190, g + 26)}, ${b + 6})`);
+      ctx.strokeStyle = lg;
+      ctx.lineWidth = 3.2 + (1 - t) * 0.8;
+      ctx.beginPath();
+      ctx.moveTo(w / 2, y);
+      ctx.quadraticCurveTo(w / 2 + side * span * 0.52, y - 6 + t * 4, tipX, tipY);
+      ctx.stroke();
+    }
   }
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
+
+/**
+ * Ringed fibrous coastal palm bark texture
+ */
+export function createPalmBarkTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const w = 128;
+  const h = 512;
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const ctx = c.getContext('2d')!;
+  const rng = mulberry32(9901);
+  ctx.fillStyle = '#4e3f32';
+  ctx.fillRect(0, 0, w, h);
+  for (let y = 0; y < h; y += 11) {
+    const shade = 52 + Math.floor(rng() * 34);
+    ctx.fillStyle = `rgb(${shade + 20}, ${shade + 7}, ${shade - 4})`;
+    ctx.fillRect(0, y, w, 5 + rng() * 3);
+    ctx.fillStyle = `rgba(20, 14, 10, ${0.35 + rng() * 0.3})`;
+    ctx.fillRect(0, y + 6, w, 2.5);
+  }
+  return finalizeTexture(c, true, maxAnisotropy);
+}
+
+/**
+ * Vertical illuminated storefront projecting blade sign (authentic downtown street-canyon depth!)
+ */
+export function createBladeSignTexture(
+  label: string,
+  accent: string,
+  bgColor: string,
+  maxAnisotropy: number
+): THREE.CanvasTexture {
+  const w = 128;
+  const h = 384;
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = bgColor;
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 6;
+  ctx.strokeRect(8, 8, w - 16, h - 16);
+
+  // Subtle top neon icon bar
+  ctx.fillStyle = accent;
+  ctx.fillRect(28, 28, w - 56, 12);
+
+  // Vertical stacked crisp letters
+  ctx.font = '800 40px ui-sans-serif, system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.shadowColor = accent;
+  ctx.shadowBlur = 10;
+  ctx.fillStyle = accent;
+  const chars = label.slice(0, 6).split('');
+  const step = Math.min(48, (h - 96) / Math.max(1, chars.length));
+  const startY = 76 + ((h - 96) - step * chars.length) * 0.5 + step * 0.5;
+  chars.forEach((ch, idx) => {
+    ctx.fillText(ch, w / 2, startY + idx * step);
+  });
+
+  return finalizeTexture(c, true, maxAnisotropy, THREE.ClampToEdgeWrapping);
+}
+
+/**
+ * Soft atmospheric luminaire halo texture for streetlamps & beacons
+ */
+export function createLampHaloTexture(): THREE.CanvasTexture {
+  const s = 128;
+  const c = document.createElement('canvas');
+  c.width = c.height = s;
+  const ctx = c.getContext('2d')!;
+  const g = ctx.createRadialGradient(64, 64, 2, 64, 64, 62);
+  g.addColorStop(0, 'rgba(255,244,212,0.95)');
+  g.addColorStop(0.18, 'rgba(255,204,132,0.52)');
+  g.addColorStop(0.5, 'rgba(255,168,88,0.14)');
+  g.addColorStop(1, 'rgba(255,140,60,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, s, s);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+

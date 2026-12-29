@@ -9,14 +9,21 @@ import {
   createCrosswalkTexture,
   createFoliageTexture,
   createHighwaySignTexture,
+  createLampHaloTexture,
   createLightPoolTexture,
   createManholeTexture,
+  createPalmBarkTexture,
   createPalmFrondTexture,
   createRoadArrowTexture,
-  createRooftopSignTexture,
   createSidewalkPBRTextures,
   createStorefrontLobbyTexture,
 } from './proceduralTextures';
+import {
+  buildArchitecturalBuilding,
+  buildCoastalMountainRing,
+  buildHorizonSuspensionBridge,
+  createBuildingMaterialsKit,
+} from './architectureBuilder';
 import { buildTrafficMesh } from './carMesh';
 
 export interface CityMeshBundle {
@@ -50,7 +57,9 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
   const sidewalkPBR = createSidewalkPBRTextures(maxAnisotropy);
   const crosswalkTex = createCrosswalkTexture(maxAnisotropy);
   const lightPoolTex = createLightPoolTexture();
+  const lampHaloTex = createLampHaloTexture();
   const palmFrondTex = createPalmFrondTexture();
+  const palmBarkTex = createPalmBarkTexture(maxAnisotropy);
   const roadArrowTex = createRoadArrowTexture(maxAnisotropy);
   const manholeTex = createManholeTexture(maxAnisotropy);
   const foliageTex = createFoliageTexture(maxAnisotropy);
@@ -345,20 +354,20 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
   );
 
   const penthouseMat = new THREE.MeshStandardMaterial({ color: '#181d25', roughness: 0.76, metalness: 0.25 });
-  const awningMat = new THREE.MeshStandardMaterial({ color: '#141922', roughness: 0.62, metalness: 0.48 });
-  const beaconRedMat = new THREE.MeshBasicMaterial({ color: '#ff2b45', toneMapped: false });
   const lobbyMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: lobbyPBR.map,
     emissive: 0xffffff,
     emissiveMap: lobbyPBR.emissiveMap,
-    emissiveIntensity: 0.68,
+    emissiveIntensity: 0.78,
     roughnessMap: lobbyPBR.roughnessMap,
     normalMap: lobbyPBR.normalMap,
     normalScale: new THREE.Vector2(0.75, 0.75),
-    roughness: 0.62,
+    roughness: 0.56,
     metalness: 0.24,
   });
+
+  const archKit = createBuildingMaterialsKit(buildingMats.slice(0, 4), lobbyMat, maxAnisotropy);
 
   for (let i = 0; i < world.buildings.length; i++) {
     const b = world.buildings[i];
@@ -372,177 +381,94 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
       continue;
     }
 
-    const styleIdx = i % facadeSets.length;
-    const baseMat = buildingMats[styleIdx].clone();
-    const repX = Math.max(1, Math.round(b.w / 22));
-    const repY = Math.max(1, Math.round(b.h / 46));
-    const set = facadeSets[styleIdx];
-    const mA = set.map.clone(); mA.repeat.set(repX, repY); mA.needsUpdate = true;
-    const mE = set.emissiveMap.clone(); mE.repeat.set(repX, repY); mE.needsUpdate = true;
-    const mR = set.roughnessMap.clone(); mR.repeat.set(repX, repY); mR.needsUpdate = true;
-    const mN = set.normalMap.clone(); mN.repeat.set(repX, repY); mN.needsUpdate = true;
-    baseMat.map = mA;
-    baseMat.emissiveMap = mE;
-    baseMat.roughnessMap = mR;
-    baseMat.normalMap = mN;
-    buildingMats.push(baseMat);
-
-    // 1. Ground-floor illuminated podium lobby
-    const podiumH = Math.min(8.5, b.h * 0.14);
-    const podium = new THREE.Mesh(new THREE.BoxGeometry(b.w * 1.04, podiumH, b.d * 1.04), penthouseMat);
-    podium.position.set(b.x, podiumH * 0.5, b.z);
-    podium.receiveShadow = true;
-    group.add(podium);
-
-    const lobbyBand = new THREE.Mesh(new THREE.BoxGeometry(b.w * 1.05, podiumH * 0.52, b.d * 1.05), lobbyMat);
-    lobbyBand.position.set(b.x, podiumH * 0.36, b.z);
-    group.add(lobbyBand);
-
-    // 2. Main tower shaft
-    const shaftH = b.h * 0.8;
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(b.w, shaftH, b.d), baseMat);
-    mesh.position.set(b.x, shaftH * 0.5 + 0.2, b.z);
-    mesh.castShadow = false;
-    mesh.receiveShadow = true;
-    group.add(mesh);
-
-    // 3. Architectural upper setback tier
-    const upperH = b.h * 0.22;
-    const upper = new THREE.Mesh(new THREE.BoxGeometry(b.w * 0.78, upperH, b.d * 0.78), baseMat);
-    upper.position.set(b.x, shaftH + upperH * 0.5, b.z);
-    group.add(upper);
-
-    // 4. Dark cornice parapet cap + rooftop mechanical penthouse
-    const cornice = new THREE.Mesh(new THREE.BoxGeometry(b.w * 0.82, 1.4, b.d * 0.82), penthouseMat);
-    cornice.position.set(b.x, shaftH + upperH + 0.5, b.z);
-    group.add(cornice);
-
-    const mech = new THREE.Mesh(new THREE.BoxGeometry(b.w * 0.44, 4.8, b.d * 0.44), penthouseMat);
-    mech.position.set(b.x, shaftH + upperH + 3.4, b.z);
-    group.add(mech);
-
-    // Tall spire + red aviation warning beacon on taller towers
-    if (b.h > 65) {
-      const spireH = 14 + (i % 4) * 7;
-      const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.55, spireH, 6), steelMat);
-      spire.position.set(b.x, shaftH + upperH + 5.8 + spireH * 0.5, b.z);
-      group.add(spire);
-      const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.55, 8, 8), beaconRedMat);
-      beacon.position.set(b.x, shaftH + upperH + 5.8 + spireH, b.z);
-      group.add(beacon);
-    }
+    const faceX = Math.abs(b.x) < 110 ? (b.x > 0 ? -1 : 1) : 0;
+    const faceZ = faceX === 0 && Math.abs(b.z) < 110 ? (b.z > 0 ? -1 : 1) : 0;
+    const tower = buildArchitecturalBuilding(
+      {
+        x: b.x,
+        z: b.z,
+        w: b.w,
+        d: b.d,
+        h: b.h,
+        archetype: i % 5,
+        styleIdx: i % facadeSets.length,
+        idx: i,
+        faceRoadDirX: faceX,
+        faceRoadDirZ: faceZ,
+        rooftopSign: b.h > 88 && i % 7 === 0,
+      },
+      archKit
+    );
+    group.add(tower);
   }
 
-  // --- Dense Downtown Urban Infill Blocks (fills empty grey lots around avenues into a real skyline canyon!) ---
-  const infillCoords: Array<{ x: number; z: number; w: number; d: number; h: number; style: number }> = [
-    // Flanking central boulevard north of spawn (creates dramatic cityscape canyon framing!)
-    { x: -62, z: -72, w: 38, d: 44, h: 96, style: 0 },
-    { x: -102, z: -72, w: 30, d: 38, h: 64, style: 2 },
-    { x: 62, z: -72, w: 38, d: 42, h: 112, style: 0 },
-    { x: 102, z: -72, w: 30, d: 40, h: 72, style: 1 },
-    // Flanking central boulevard south/around spawn (Title & Garage hero backdrop!)
-    { x: -60, z: 72, w: 38, d: 44, h: 82, style: 1 },
-    { x: -100, z: 72, w: 32, d: 38, h: 104, style: 0 },
-    { x: 60, z: 72, w: 36, d: 44, h: 74, style: 2 },
-    { x: 100, z: 72, w: 30, d: 38, h: 90, style: 0 },
+  // --- Dense Sculpted Downtown Urban Infill Skyscrapers (creates a rich multi-archetype skyline canyon!) ---
+  const infillCoords: Array<{ x: number; z: number; w: number; d: number; h: number; style: number; arch: number; fx?: number; fz?: number; sign?: boolean }> = [
+    // Flanking central boulevard north of spawn (creates dramatic hero cityscape canyon framing!)
+    { x: -62, z: -72, w: 38, d: 44, h: 102, style: 0, arch: 0, fx: 1, sign: true },
+    { x: -104, z: -72, w: 30, d: 38, h: 68, style: 2, arch: 3 },
+    { x: 62, z: -72, w: 38, d: 42, h: 118, style: 0, arch: 2, fx: -1, sign: true },
+    { x: 104, z: -72, w: 30, d: 40, h: 74, style: 1, arch: 4 },
+    // Flanking central boulevard around spawn (Title & Garage hero backdrop!)
+    { x: -60, z: 72, w: 38, d: 44, h: 86, style: 1, arch: 1, fx: 1 },
+    { x: -102, z: 72, w: 32, d: 38, h: 108, style: 0, arch: 0 },
+    { x: 60, z: 72, w: 36, d: 44, h: 78, style: 2, arch: 3, fx: -1 },
+    { x: 102, z: 72, w: 30, d: 38, h: 94, style: 0, arch: 4 },
     // Further north along boulevard
-    { x: -62, z: -210, w: 36, d: 40, h: 118, style: 0 },
-    { x: 62, z: -210, w: 36, d: 42, h: 88, style: 2 },
-    { x: -62, z: -345, w: 38, d: 40, h: 94, style: 1 },
-    { x: 62, z: -345, w: 36, d: 44, h: 126, style: 0 },
+    { x: -62, z: -210, w: 36, d: 40, h: 124, style: 0, arch: 4, fx: 1, sign: true },
+    { x: 62, z: -210, w: 36, d: 42, h: 92, style: 2, arch: 1, fx: -1 },
+    { x: -62, z: -345, w: 38, d: 40, h: 98, style: 1, arch: 2, fx: 1 },
+    { x: 62, z: -345, w: 36, d: 44, h: 132, style: 0, arch: 0, fx: -1, sign: true },
     // Further south along boulevard
-    { x: -62, z: 210, w: 36, d: 42, h: 68, style: 2 },
-    { x: 62, z: 210, w: 38, d: 40, h: 98, style: 0 },
-    { x: -62, z: 345, w: 38, d: 44, h: 86, style: 1 },
-    { x: 62, z: 345, w: 36, d: 42, h: 76, style: 3 },
+    { x: -62, z: 210, w: 36, d: 42, h: 72, style: 2, arch: 3, fx: 1 },
+    { x: 62, z: 210, w: 38, d: 40, h: 104, style: 0, arch: 1, fx: -1 },
+    { x: -62, z: 345, w: 38, d: 44, h: 88, style: 1, arch: 4, fx: 1 },
+    { x: 62, z: 345, w: 36, d: 42, h: 78, style: 3, arch: 2, fx: -1 },
     // Flanking cross avenue (East-West Downtown)
-    { x: -206, z: -72, w: 42, d: 38, h: 78, style: 1 },
-    { x: -206, z: 72, w: 42, d: 38, h: 92, style: 0 },
-    { x: 206, z: -72, w: 40, d: 38, h: 108, style: 0 },
-    { x: 206, z: 72, w: 40, d: 38, h: 74, style: 2 },
-    { x: -346, z: -72, w: 42, d: 40, h: 84, style: 3 },
-    { x: -346, z: 72, w: 42, d: 40, h: 68, style: 2 },
-    { x: 346, z: -72, w: 42, d: 40, h: 96, style: 0 },
-    { x: 346, z: 72, w: 42, d: 40, h: 82, style: 1 },
+    { x: -206, z: -72, w: 42, d: 38, h: 82, style: 1, arch: 1, fz: 1 },
+    { x: -206, z: 72, w: 42, d: 38, h: 96, style: 0, arch: 0, fz: -1 },
+    { x: 206, z: -72, w: 40, d: 38, h: 112, style: 0, arch: 2, fz: 1 },
+    { x: 206, z: 72, w: 40, d: 38, h: 76, style: 2, arch: 4, fz: -1 },
+    { x: -346, z: -72, w: 42, d: 40, h: 86, style: 3, arch: 3, fz: 1 },
+    { x: -346, z: 72, w: 42, d: 40, h: 70, style: 2, arch: 1, fz: -1 },
+    { x: 346, z: -72, w: 42, d: 40, h: 102, style: 0, arch: 0, fz: 1 },
+    { x: 346, z: 72, w: 42, d: 40, h: 84, style: 1, arch: 2, fz: -1 },
     // Outer mid-block backdrop towers
-    { x: -208, z: -210, w: 42, d: 42, h: 114, style: 0 },
-    { x: 208, z: -210, w: 42, d: 42, h: 98, style: 1 },
-    { x: -208, z: 345, w: 42, d: 42, h: 92, style: 2 },
-    { x: 208, z: 345, w: 42, d: 42, h: 104, style: 0 },
-    { x: -348, z: -210, w: 40, d: 42, h: 72, style: 3 },
-    { x: 348, z: 210, w: 40, d: 42, h: 84, style: 1 },
+    { x: -208, z: -210, w: 42, d: 42, h: 118, style: 0, arch: 4 },
+    { x: 208, z: -210, w: 42, d: 42, h: 102, style: 1, arch: 0 },
+    { x: -208, z: 345, w: 42, d: 42, h: 94, style: 2, arch: 2 },
+    { x: 208, z: 345, w: 42, d: 42, h: 108, style: 0, arch: 1 },
+    { x: -348, z: -210, w: 40, d: 42, h: 74, style: 3, arch: 3 },
+    { x: 348, z: 210, w: 40, d: 42, h: 88, style: 1, arch: 4 },
   ];
   infillCoords.forEach((b, idx) => {
-    const mat = buildingMats[b.style % facadeSets.length];
-    const podiumH = Math.min(8.5, b.h * 0.14);
-    const pod = new THREE.Mesh(new THREE.BoxGeometry(b.w * 1.04, podiumH, b.d * 1.04), penthouseMat);
-    pod.position.set(b.x, podiumH * 0.5, b.z);
-    group.add(pod);
-    const lobby = new THREE.Mesh(new THREE.BoxGeometry(b.w * 1.06, podiumH * 0.48, b.d * 1.06), lobbyMat);
-    lobby.position.set(b.x, podiumH * 0.36, b.z);
-    group.add(lobby);
-
-    // Projecting architectural storefront awning / canopy framing street level
-    const awning = new THREE.Mesh(new THREE.BoxGeometry(b.w * 1.12, 0.42, b.d * 1.12), awningMat);
-    awning.position.set(b.x, podiumH * 0.62, b.z);
-    group.add(awning);
-
-    const shaftH = b.h * 0.8;
-    const shaft = new THREE.Mesh(new THREE.BoxGeometry(b.w, shaftH, b.d), mat);
-    shaft.position.set(b.x, shaftH * 0.5 + 0.2, b.z);
-    shaft.receiveShadow = true;
-    group.add(shaft);
-
-    // Architectural cornice ledge mid-tower
-    const belt = new THREE.Mesh(new THREE.BoxGeometry(b.w * 1.025, 0.9, b.d * 1.025), penthouseMat);
-    belt.position.set(b.x, shaftH * 0.55, b.z);
-    group.add(belt);
-
-    const upperH = b.h * 0.22;
-    const upper = new THREE.Mesh(new THREE.BoxGeometry(b.w * 0.78, upperH, b.d * 0.78), mat);
-    upper.position.set(b.x, shaftH + upperH * 0.5, b.z);
-    group.add(upper);
-
-    const cap = new THREE.Mesh(new THREE.BoxGeometry(b.w * 0.82, 1.3, b.d * 0.82), penthouseMat);
-    cap.position.set(b.x, shaftH + upperH + 0.5, b.z);
-    group.add(cap);
-
-    // Rooftop HVAC unit / mechanical penthouse
-    const hvac = new THREE.Mesh(new THREE.BoxGeometry(b.w * 0.32, 3.6, b.d * 0.32), penthouseMat);
-    hvac.position.set(b.x + (idx % 2 === 0 ? 3 : -3), shaftH + upperH + 2.8, b.z);
-    group.add(hvac);
-
-    // Select illuminated corporate rooftop brand signs facing Bayshore Blvd
-    if (idx < 5) {
-      const signBrands = [
-        { name: 'BAYSHORE', col: '#ffd988' },
-        { name: 'KURODA', col: '#e2f1ff' },
-        { name: 'APEX', col: '#ff7d66' },
-        { name: 'PACIFIC', col: '#9ee8ff' },
-        { name: 'VELOX', col: '#ffe299' },
-      ];
-      const sb = signBrands[idx];
-      const stex = createRooftopSignTexture(sb.name, sb.col, maxAnisotropy);
-      const smat = new THREE.MeshBasicMaterial({ map: stex, transparent: true, depthWrite: false, toneMapped: false });
-      const signMesh = new THREE.Mesh(new THREE.PlaneGeometry(Math.min(26, b.w * 0.72), 4.8), smat);
-      signMesh.position.set(b.x, shaftH + upperH - 3.6, b.z + b.d * 0.41);
-      group.add(signMesh);
-    }
-
-    if (b.h > 85) {
-      const spireH = 12 + (idx % 3) * 8;
-      const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.48, spireH, 6), steelMat);
-      spire.position.set(b.x, shaftH + upperH + 1.2 + spireH * 0.5, b.z);
-      group.add(spire);
-      const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.48, 8, 8), beaconRedMat);
-      beacon.position.set(b.x, shaftH + upperH + 1.2 + spireH, b.z);
-      group.add(beacon);
-    }
+    const tower = buildArchitecturalBuilding(
+      {
+        x: b.x,
+        z: b.z,
+        w: b.w,
+        d: b.d,
+        h: b.h,
+        archetype: b.arch,
+        styleIdx: b.style,
+        idx: idx + 100,
+        faceRoadDirX: b.fx,
+        faceRoadDirZ: b.fz,
+        rooftopSign: b.sign,
+      },
+      archKit
+    );
+    group.add(tower);
   });
 
-  // --- Distant Metropolitan Skyline Silhouette Ring around Horizon (kills empty horizon void!) ---
+  // --- Layered Coastal Mountain Ridge Ring & Distant Bayshore Cable-Stayed Suspension Bridge ---
+  group.add(buildCoastalMountainRing());
+  group.add(buildHorizonSuspensionBridge(steelMat));
+
+  // --- Distant Metropolitan Skyline Silhouette Ring (stepped + chamfered silhouettes, never uniform boxes!) ---
   const skylineCount = 68;
   const skyGeo = new THREE.BoxGeometry(1, 1, 1);
+  const skyChamferGeo = new THREE.CylinderGeometry(0.68, 0.72, 1, 6);
   const skyMat = new THREE.MeshStandardMaterial({
     color: '#171f2e',
     map: facadeSets[0].map,
@@ -553,6 +479,7 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
     metalness: 0.35,
   });
   const skylineInst = new THREE.InstancedMesh(skyGeo, skyMat, skylineCount);
+  const skyCapInst = new THREE.InstancedMesh(skyChamferGeo, skyMat, skylineCount);
   const dummy = new THREE.Object3D();
   for (let i = 0; i < skylineCount; i++) {
     const a = (i / skylineCount) * Math.PI * 2;
@@ -565,9 +492,17 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
     dummy.scale.set(w, h, d);
     dummy.updateMatrix();
     skylineInst.setMatrixAt(i, dummy.matrix);
+
+    // Stepped upper crown cap breaking up boxy horizon outlines
+    const capH = 20 + (i % 4) * 14;
+    dummy.position.set(Math.cos(a) * rad, h + capH * 0.45 - 2, Math.sin(a) * rad);
+    dummy.scale.set(w * 0.62, capH, d * 0.62);
+    dummy.updateMatrix();
+    skyCapInst.setMatrixAt(i, dummy.matrix);
   }
   skylineInst.computeBoundingSphere();
-  group.add(skylineInst);
+  skyCapInst.computeBoundingSphere();
+  group.add(skylineInst, skyCapInst);
 
   // --- Sleek Cobra-Head Streetlamps + Soft Warm Amber Light Pools on Wet Asphalt ---
   const lampPositions: Array<{ x: number; z: number; rotY: number }> = [];
@@ -630,67 +565,130 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
   poolInst.computeBoundingSphere();
   group.add(poleInst, footingInst, armInst, bulbInst, poolInst);
 
-  // --- Coastal Bayshore Palm Trees with GRACEFULLY ARCHED 3D Curved Fronds ---
-  const palmPos: Array<{ x: number; z: number; scale: number; yaw: number }> = [];
-  for (let z = -680; z <= 680; z += 48) {
-    if (Math.abs(z) % 180 < 28) continue;
+  // Soft warm atmospheric luminaire halo sprites around boulevard streetlamps
+  const haloMat = new THREE.SpriteMaterial({
+    map: lampHaloTex,
+    color: '#ffcf88',
+    transparent: true,
+    opacity: 0.56,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  lampPositions.forEach((p) => {
+    if (Math.abs(p.x) > 25 || Math.abs(p.z) > 460) return;
+    const dirX = Math.cos(p.rotY);
+    const dirZ = -Math.sin(p.rotY);
+    const sp = new THREE.Sprite(haloMat);
+    sp.position.set(p.x + dirX * 2.55, 9.15, p.z + dirZ * 2.55);
+    sp.scale.set(5.4, 5.4, 1);
+    group.add(sp);
+  });
+
+  // --- Graceful Coastal Bayshore Palms: Curved Tapered Ringed Trunks + 14 Sweeping Arching Feathery Fronds ---
+  const palmPos: Array<{ x: number; z: number; scale: number; yaw: number; lean: number }> = [];
+  for (let z = -660; z <= 660; z += 52) {
+    if (Math.abs(z) % 140 < 26) continue;
     palmPos.push(
-      { x: -21.2, z: z + 14, scale: 0.9 + (Math.abs(z) % 3) * 0.14, yaw: z * 0.17 },
-      { x: 21.2, z: z - 8, scale: 0.88 + (Math.abs(z) % 4) * 0.12, yaw: -z * 0.13 }
+      { x: -21.2, z: z + 14, scale: 0.92 + (Math.abs(z) % 3) * 0.14, yaw: z * 0.17, lean: 1 },
+      { x: 21.2, z: z - 8, scale: 0.9 + (Math.abs(z) % 4) * 0.12, yaw: -z * 0.13, lean: -1 }
     );
   }
-  const trunkGeo = new THREE.CylinderGeometry(0.16, 0.34, 11.4, 8);
-  trunkGeo.translate(0, 5.7, 0);
-  const trunkMat = new THREE.MeshStandardMaterial({ color: '#4d3d31', roughness: 0.94 });
+  const palmCurve = new THREE.QuadraticBezierCurve3(
+    new THREE.Vector3(0, 0, 0),
+    new THREE.Vector3(0.55, 6.4, 0.25),
+    new THREE.Vector3(1.15, 11.8, 0.4)
+  );
+  const trunkGeo = new THREE.TubeGeometry(palmCurve, 10, 0.24, 7, false);
+  // Taper trunk naturally wider at base, slender under crown
+  const tPos = trunkGeo.attributes.position as THREE.BufferAttribute;
+  for (let vi = 0; vi < tPos.count; vi++) {
+    const vy = tPos.getY(vi);
+    const frac = Math.min(1, Math.max(0, vy / 11.8));
+    const center = palmCurve.getPoint(frac);
+    const taper = 1.48 - frac * 0.68;
+    tPos.setX(vi, center.x + (tPos.getX(vi) - center.x) * taper);
+    tPos.setZ(vi, center.z + (tPos.getZ(vi) - center.z) * taper);
+  }
+  trunkGeo.computeVertexNormals();
+  palmBarkTex.repeat.set(1, 3);
+  const trunkMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: palmBarkTex,
+    roughness: 0.92,
+  });
   const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, palmPos.length);
 
-  // Curved arched frond geometry (bent downward gracefully along its length!)
-  const frondGeo = new THREE.PlaneGeometry(2.5, 5.6, 2, 6);
+  // Bulbous green-brown crownshaft where fronds radiate outward
+  const crownGeo = new THREE.SphereGeometry(0.42, 7, 6);
+  crownGeo.scale(1, 1.45, 1);
+  const crownMat = new THREE.MeshStandardMaterial({ color: '#454f2b', roughness: 0.88 });
+  const crownInst = new THREE.InstancedMesh(crownGeo, crownMat, palmPos.length);
+
+  // Long graceful sweeping palm frond: lifts gently upward then arches elegantly downward!
+  const frondGeo = new THREE.PlaneGeometry(1.95, 7.2, 2, 9);
   const fPos = frondGeo.attributes.position as THREE.BufferAttribute;
   for (let vi = 0; vi < fPos.count; vi++) {
+    const fx = fPos.getX(vi);
     const fy = fPos.getY(vi);
-    const t = (fy + 2.8) / 5.6; // 0 at stem base -> 1 at tip
-    fPos.setY(vi, t * 5.2);
-    fPos.setZ(vi, -t * t * 1.95);
+    const t = (fy + 3.6) / 7.2; // 0 stem base -> 1 frond tip
+    // Outward along +Z, gentle arch UP peaking near t=0.35 then sweeping smoothly DOWN
+    fPos.setZ(vi, t * 5.8);
+    fPos.setY(vi, Math.sin(t * Math.PI * 0.82) * 1.45 - t * t * 2.15 - Math.abs(fx) * 0.14);
   }
   frondGeo.computeVertexNormals();
   const frondMat = new THREE.MeshStandardMaterial({
     map: palmFrondTex,
-    alphaTest: 0.25,
+    alphaTest: 0.28,
     side: THREE.DoubleSide,
-    roughness: 0.72,
-    emissive: '#1e2c14',
-    emissiveIntensity: 0.28,
+    roughness: 0.68,
+    emissive: '#384b20',
+    emissiveIntensity: 0.44,
   });
-  const frondsPerPalm = 9;
+  const frondsPerPalm = 14;
   const frondInst = new THREE.InstancedMesh(frondGeo, frondMat, palmPos.length * frondsPerPalm);
+  const crownTip = palmCurve.getPoint(1);
   let fIdx = 0;
   palmPos.forEach((p, idx) => {
+    const sy = p.yaw;
     dummy.position.set(p.x, 0, p.z);
-    dummy.rotation.set(0.05 * Math.sin(idx), p.yaw, 0.04 * Math.cos(idx));
+    dummy.rotation.set(0, sy, 0);
     dummy.scale.set(p.scale, p.scale, p.scale);
     dummy.updateMatrix();
     trunkInst.setMatrixAt(idx, dummy.matrix);
 
-    const topY = 10.9 * p.scale;
+    const cosY = Math.cos(sy);
+    const sinY = Math.sin(sy);
+    const topX = p.x + (crownTip.x * cosY + crownTip.z * sinY) * p.scale;
+    const topY = crownTip.y * p.scale;
+    const topZ = p.z + (-crownTip.x * sinY + crownTip.z * cosY) * p.scale;
+
+    dummy.position.set(topX, topY - 0.15, topZ);
+    dummy.rotation.set(0, sy, 0);
+    dummy.updateMatrix();
+    crownInst.setMatrixAt(idx, dummy.matrix);
+
     for (let f = 0; f < frondsPerPalm; f++) {
-      dummy.position.set(p.x, topY, p.z);
-      dummy.rotation.set(0.95 + (f % 3) * 0.18, p.yaw + (f / frondsPerPalm) * Math.PI * 2, 0);
-      dummy.scale.set(p.scale, p.scale, p.scale);
+      const tier = f < 5 ? 0 : f < 10 ? 1 : 2;
+      const pitch = tier === 0 ? -0.52 : tier === 1 ? -0.14 : 0.28;
+      const az = sy + (f / frondsPerPalm) * Math.PI * 2 + tier * 0.22;
+      const fScale = p.scale * (tier === 0 ? 0.84 : tier === 1 ? 1.04 : 0.94);
+      dummy.position.set(topX, topY, topZ);
+      dummy.rotation.set(pitch, az, Math.sin(idx + f) * 0.08);
+      dummy.scale.set(fScale, fScale, fScale);
       dummy.updateMatrix();
       frondInst.setMatrixAt(fIdx++, dummy.matrix);
     }
   });
   trunkInst.computeBoundingSphere();
+  crownInst.computeBoundingSphere();
   frondInst.computeBoundingSphere();
-  group.add(trunkInst, frondInst);
+  group.add(trunkInst, crownInst, frondInst);
 
   // --- Grounded Urban Street Furniture: Traffic Signal Gantries, Glass Bus Shelters, Bollards & Planter Hedges ---
   const signalRedMat = new THREE.MeshBasicMaterial({ color: '#ff2b45', toneMapped: false });
   const signalGreenMat = new THREE.MeshBasicMaterial({ color: '#10b981', toneMapped: false });
   const signalAmberMat = new THREE.MeshBasicMaterial({ color: '#f5b800', toneMapped: false });
   const shelterGlassMat = new THREE.MeshPhysicalMaterial({ color: '#8ab4d6', transparent: true, opacity: 0.28, roughness: 0.1, metalness: 0.4, clearcoat: 1.0 });
-  const hedgeMat = new THREE.MeshStandardMaterial({ color: '#ffffff', map: foliageTex, roughness: 0.92 });
   const soilMat = new THREE.MeshStandardMaterial({ color: '#1b1410', roughness: 0.96 });
   const shelterAdMat = new THREE.MeshBasicMaterial({ map: createBillboardTexture(0, maxAnisotropy), toneMapped: false });
 
@@ -722,35 +720,88 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
     });
   });
 
-  // Beveled concrete curb planters with organic multi-sphere bushes, bark soil, bollards & illuminated bus shelters
-  const planterGeo = new THREE.BoxGeometry(2.2, 0.56, 6.6);
-  const soilGeo = new THREE.BoxGeometry(1.92, 0.08, 6.28);
-  const bushGeo = new THREE.SphereGeometry(0.76, 10, 8);
-  const bollardGeo = new THREE.CylinderGeometry(0.12, 0.14, 0.85, 10);
+  // Beveled concrete curb planters with varied natural foliage clusters, uplight bollards, fire hydrants,
+  // trash bins, ADA tactile intersection pads, sidewalk café umbrellas & illuminated bus shelters
+  const planterGeo = new THREE.BoxGeometry(2.2, 0.56, 7.0);
+  const planterCapGeo = new THREE.BoxGeometry(2.42, 0.1, 7.22);
+  const soilGeo = new THREE.BoxGeometry(1.92, 0.08, 6.68);
+  const bushGeo = new THREE.IcosahedronGeometry(0.68, 1);
+  const bollardGeo = new THREE.CylinderGeometry(0.11, 0.13, 0.85, 10);
+  const uplightGlowMat = new THREE.MeshBasicMaterial({ color: '#ffd98c', toneMapped: false });
+  const hydrantMat = new THREE.MeshStandardMaterial({ color: '#b91c1c', roughness: 0.44, metalness: 0.42 });
   const woodBenchMat = new THREE.MeshStandardMaterial({ color: '#5c3c24', roughness: 0.85 });
+  const umbrellaMat = new THREE.MeshStandardMaterial({ color: '#e2d9cb', roughness: 0.82, side: THREE.DoubleSide });
+  const adaMat = new THREE.MeshStandardMaterial({ color: '#d4a308', roughness: 0.78 });
+  const shrubVariants = [
+    new THREE.MeshStandardMaterial({ color: '#6b8f5c', map: foliageTex, roughness: 0.88, emissive: '#172312', emissiveIntensity: 0.26 }),
+    new THREE.MeshStandardMaterial({ color: '#809b60', map: foliageTex, roughness: 0.86, emissive: '#1c2612', emissiveIntensity: 0.26 }),
+    new THREE.MeshStandardMaterial({ color: '#547858', map: foliageTex, roughness: 0.9, emissive: '#132016', emissiveIntensity: 0.24 }),
+  ];
+
+  // Yellow tactile ADA curb warning strips framing every downtown crosswalk apron
+  [-420, -140, 0, 140, 420].forEach((z) => {
+    [-19, 19].forEach((dz) => {
+      [-16.4, 16.4].forEach((ax) => {
+        const ada = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.06, 4.4), adaMat);
+        ada.position.set(ax, 0.19, z + dz);
+        group.add(ada);
+      });
+    });
+  });
+
   for (let z = -340; z <= 340; z += 74) {
     if (Math.abs(z) % 140 < 28) continue;
     [-20.8, 20.8].forEach((px, si) => {
       const p = new THREE.Mesh(planterGeo, curbMat);
       p.position.set(px, 0.36, z);
       group.add(p);
+      const pCap = new THREE.Mesh(planterCapGeo, steelMat);
+      pCap.position.set(px, 0.64, z);
+      group.add(pCap);
       const soil = new THREE.Mesh(soilGeo, soilMat);
-      soil.position.set(px, 0.65, z);
+      soil.position.set(px, 0.66, z);
       group.add(soil);
-      // Organic clustered rounded shrubs (replaces flat green rectangle!)
-      [-2.1, -0.7, 0.7, 2.1].forEach((oz, bi) => {
-        const b = new THREE.Mesh(bushGeo, hedgeMat);
-        b.scale.set(0.95, 0.72 + (bi % 2) * 0.16, 1.08);
-        b.position.set(px + (bi % 2 === 0 ? -0.08 : 0.08), 0.96, z + oz);
-        group.add(b);
-      });
 
-      [-12, 12].forEach((bz) => {
-        const bol = new THREE.Mesh(bollardGeo, darkMetalMat);
-        bol.position.set(si === 0 ? -17.9 : 17.9, 0.52, z + bz);
-        group.add(bol);
-      });
+      // Irregular multi-scale layered organic bushes (zero uniform row of spheres!)
+      for (let bi = 0; bi < 7; bi++) {
+        const oz = -2.6 + (bi / 6) * 5.2 + Math.sin(bi * 2.1 + z) * 0.25;
+        const ox = Math.cos(bi * 3.7 + z) * 0.38;
+        const bScale = 0.68 + ((bi + Math.abs(z)) % 4) * 0.18;
+        const b = new THREE.Mesh(bushGeo, shrubVariants[(bi + si) % shrubVariants.length]);
+        b.scale.set(bScale * 1.15, bScale * (0.68 + (bi % 2) * 0.28), bScale * 1.1);
+        b.rotation.set(bi * 0.7, bi * 1.3, 0);
+        b.position.set(px + ox, 0.88 + bScale * 0.18, z + oz);
+        group.add(b);
+      }
+
+      // Low warm architectural landscape bollard light flanking planter
+      const bol = new THREE.Mesh(bollardGeo, darkMetalMat);
+      bol.position.set(si === 0 ? -17.9 : 17.9, 0.52, z - 10);
+      group.add(bol);
+      const bolLens = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.115, 0.12, 8), uplightGlowMat);
+      bolLens.position.set(si === 0 ? -17.9 : 17.9, 0.86, z - 10);
+      group.add(bolLens);
+
+      // Occasional curbside fire hydrant or cylindrical steel trash receptacle
+      if ((Math.abs(z) + si) % 3 === 0) {
+        const hyd = new THREE.Group();
+        const body = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.19, 0.72, 8), hydrantMat);
+        body.position.y = 0.36;
+        const cap = new THREE.Mesh(new THREE.SphereGeometry(0.17, 8, 6), hydrantMat);
+        cap.position.y = 0.72;
+        const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.44, 6), hydrantMat);
+        arm.rotation.z = Math.PI / 2;
+        arm.position.y = 0.48;
+        hyd.add(body, cap, arm);
+        hyd.position.set(si === 0 ? -17.6 : 17.6, 0.14, z + 11);
+        group.add(hyd);
+      } else {
+        const bin = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.25, 0.92, 10), darkMetalMat);
+        bin.position.set(si === 0 ? -17.9 : 17.9, 0.58, z + 11);
+        group.add(bin);
+      }
     });
+
     if (Math.abs(z) % 148 < 40) {
       [-23.2, 23.2].forEach((bx) => {
         const sh = new THREE.Group();
@@ -779,8 +830,43 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
         sh.position.set(bx, 0.12, z + 18);
         group.add(sh);
       });
+    } else if (Math.abs(z) < 220) {
+      // Sidewalk outdoor café umbrellas & patio tables beside lit downtown storefronts
+      [-23.6, 23.6].forEach((cx) => {
+        const cafe = new THREE.Group();
+        const tbl = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.68, 0.07, 10), woodBenchMat);
+        tbl.position.y = 0.78;
+        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 2.45, 6), darkMetalMat);
+        leg.position.y = 1.22;
+        const umb = new THREE.Mesh(new THREE.ConeGeometry(1.65, 0.68, 8, 1, true), umbrellaMat);
+        umb.position.y = 2.42;
+        cafe.add(tbl, leg, umb);
+        cafe.position.set(cx, 0.12, z - 16);
+        group.add(cafe);
+      });
     }
   }
+
+  // Subtle floating golden twilight dust / coastal mist motes catching streetlamps along Bayshore Blvd
+  const moteCount = 240;
+  const motePos = new Float32Array(moteCount * 3);
+  for (let i = 0; i < moteCount; i++) {
+    motePos[i * 3] = (Math.sin(i * 12.9898) * 0.5) * 62;
+    motePos[i * 3 + 1] = 1.2 + Math.abs(Math.sin(i * 78.233)) * 18;
+    motePos[i * 3 + 2] = (Math.cos(i * 4.141) * 0.5) * 480;
+  }
+  const moteGeo = new THREE.BufferGeometry();
+  moteGeo.setAttribute('position', new THREE.BufferAttribute(motePos, 3));
+  const moteMat = new THREE.PointsMaterial({
+    color: '#ffdca8',
+    map: lightPoolTex,
+    size: 0.9,
+    transparent: true,
+    opacity: 0.3,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  group.add(new THREE.Points(moteGeo, moteMat));
 
   // Curbside parked realistic SCULPTED sedans (zero stacked Lego boxes!)
   const parkedColors = ['#1f2937', '#334155', '#475569', '#0f172a', '#64748b', '#450a0a', '#172554'];

@@ -122,3 +122,46 @@ test('keyboard pause, resume, reset, and pursuit tech keys work without errors',
   await expect(page.getByRole('button', { name: 'Open City Map' })).toBeVisible();
   expect(errors).toEqual([]);
 });
+
+test('panel light/dark theme toggle persists and photo/remap controls render', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+
+  await page.goto('/');
+  await expect(page.locator('[data-start="true"]')).toBeVisible({ timeout: 60_000 });
+
+  const toggle = page.getByTestId('theme-toggle');
+  await expect(toggle).toBeVisible();
+  await toggle.click();
+  const afterClickTheme = await page.evaluate(() => document.documentElement.dataset.theme);
+  expect(afterClickTheme).toBe('light');
+
+  await page.reload();
+  await expect(page.locator('[data-start="true"]')).toBeVisible({ timeout: 60_000 });
+  const persistedTheme = await page.evaluate(() => document.documentElement.dataset.theme);
+  expect(persistedTheme).toBe('light');
+
+  // Paste Build Code box opens on Title
+  await page.getByRole('button', { name: /paste build code/i }).click();
+  await expect(page.getByLabel('Build code')).toBeVisible();
+
+  // Check Gamepad Remap UI inside Map -> Settings
+  await page.goto('/?autostart=1');
+  await expect(page.getByRole('button', { name: 'Open City Map' })).toBeVisible({ timeout: 60_000 });
+  await page.getByRole('button', { name: 'Open City Map' }).click();
+  await page.getByRole('button', { name: /settings/i }).click();
+  await expect(page.getByTestId('remap-throttle')).toBeVisible();
+  await page.getByRole('button', { name: 'Cycle Throttle button' }).click();
+  const storedThrottle = await page.evaluate(() => {
+    const raw = window.localStorage.getItem('streetline_gamepad_v1');
+    return raw ? (JSON.parse(raw) as { throttle: number }).throttle : -1;
+  });
+  expect(storedThrottle).toBe(8);
+
+  // Check Photo PNG and Record Clip buttons on Pause modal
+  await page.getByRole('button', { name: 'Close Map' }).click();
+  await page.getByRole('button', { name: 'Pause Game' }).click();
+  await expect(page.getByRole('button', { name: /photo png/i })).toBeVisible();
+  await expect(page.getByRole('button', { name: /record clip/i })).toBeVisible();
+  expect(errors).toEqual([]);
+});

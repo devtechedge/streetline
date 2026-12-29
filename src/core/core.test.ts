@@ -38,6 +38,7 @@ import { createLinkup, recordLinkupJump, recordLinkupSmash, stepLinkup } from '.
 import { createHotPursuit, stepHotPursuit } from './modes/hotPursuit';
 import { createLockdown, stepLockdown } from './modes/lockdown';
 import { GARAGE_TARGET_NDC_Y, computeGarageCameraPose, garageNdcY } from './garageCamera';
+import { DEFAULT_GAMEPAD_BINDINGS, formatGamepadButton, sanitizeGamepadBindings } from './gamepad';
 
 test('vehicle catalog has 10 original rides including hero coupe and superbike', () => {
   assert.equal(VEHICLE_CATALOG.length, 10);
@@ -415,4 +416,26 @@ test('migrateSave recovers from garbage, NaN, Infinity, and out-of-range values'
   assert.equal(recovered.selectedVehicleId, 'solara_sc');
   assert.deepEqual(recovered.claimedPassTiers, [1]);
   assert.equal(recovered.hotPursuitRole, 'racer');
+});
+
+test('gamepad bindings sanitize invalid indices and format labels', () => {
+  assert.deepEqual(sanitizeGamepadBindings(null), DEFAULT_GAMEPAD_BINDINGS);
+  const clean = sanitizeGamepadBindings({
+    throttle: 9,
+    brake: -2,
+    handbrake: 1.5,
+    nitrous: 99,
+    burst: 'x',
+    shiftUp: 3,
+    shiftDown: 0,
+  });
+  assert.equal(clean.throttle, 9);
+  assert.equal(clean.brake, DEFAULT_GAMEPAD_BINDINGS.brake);
+  assert.equal(clean.handbrake, DEFAULT_GAMEPAD_BINDINGS.handbrake);
+  assert.equal(clean.nitrous, DEFAULT_GAMEPAD_BINDINGS.nitrous);
+  assert.equal(clean.burst, DEFAULT_GAMEPAD_BINDINGS.burst);
+  assert.equal(clean.shiftUp, 3);
+  assert.equal(clean.shiftDown, 0);
+  assert.equal(formatGamepadButton(0), 'A / Cross');
+  assert.equal(formatGamepadButton(18), 'BTN 18');
 });

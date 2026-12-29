@@ -99,7 +99,7 @@ test('build code URL hash imports customization on boot', async ({ page }) => {
   await page.getByRole('button', { name: /share/i }).click();
   const code = await page.locator('input[readonly]').inputValue();
   expect(code.startsWith('SL1:')).toBe(true);
-
+  await page.goto('about:blank');
   await page.goto(`/#build=${encodeURIComponent(code)}`);
   await expect(page.locator('[data-start="true"]')).toBeVisible({ timeout: 60_000 });
   expect(errors).toEqual([]);

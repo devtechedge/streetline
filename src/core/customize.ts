@@ -406,6 +406,48 @@ export function computeEffectiveStats(spec: VehicleSpec, cust: VehicleCustomizat
   };
 }
 
+export interface PowerCurvePoint {
+  rpmRatio: number; // 0.15..1.0
+  torque: number;   // normalized display Nm-like units
+  power: number;    // normalized display hp-like units
+}
+
+/**
+ * Samples the torque & power curve directly from the physics RPM band math
+ * and effective vehicle stats so Garage telemetry matches in-game acceleration.
+ */
+export function samplePowerCurve(
+  spec: VehicleSpec,
+  cust: VehicleCustomization,
+  points = 17
+): PowerCurvePoint[] {
+  const stats = computeEffectiveStats(spec, cust);
+  const u = cust.upgrades;
+  const basePeakTorque = (spec.mass * stats.accel) / 62; // Scaled Nm proxy (~240..920)
+  const turboMidBoost = 1 + u.turbo * 0.038;
+  const ecuTopBoost = 1 + u.ecu * 0.032 + u.exhaust * 0.015;
+  const out: PowerCurvePoint[] = [];
+  const count = Math.max(4, points);
+
+  for (let i = 0; i < count; i++) {
+    const t = i / (count - 1);
+    const rpm = 0.15 + t * 0.85;
+    const rpmBand =
+      rpm < 0.25
+        ? 0.72 + rpm * 1.1
+        : rpm < 0.85
+          ? 1.0 + (0.85 - Math.abs(rpm - 0.68)) * 0.14
+          : 0.86;
+    const spool = rpm > 0.35 ? Math.min(1, (rpm - 0.35) / 0.35) : 0;
+    const torque = Math.round(
+      basePeakTorque * rpmBand * (1 + (turboMidBoost - 1) * spool) * (rpm > 0.75 ? ecuTopBoost : 1)
+    );
+    const power = Math.round(torque * rpm * 1.12);
+    out.push({ rpmRatio: Number(rpm.toFixed(3)), torque, power });
+  }
+  return out;
+}
+
 export interface ShareBuildPayload {
   vehicleId: string;
   primaryColor: string;

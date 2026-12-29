@@ -24,6 +24,7 @@ import {
   decodeBuildCode,
   encodeBuildCode,
   getVehicleSpec,
+  samplePowerCurve,
 } from '../core/customize';
 import { ThemeToggle } from './ThemeToggle';
 
@@ -46,6 +47,7 @@ export function Garage({ save, onUpdateSave, onPreviewRev, onClose }: GarageProp
   const [hoveredUpgrade, setHoveredUpgrade] = useState<Exclude<keyof UpgradeLevels, 'tires'> | null>(null);
   const [hoveredTires, setHoveredTires] = useState<TireCompound | null>(null);
   const [hoveredBodyKit, setHoveredBodyKit] = useState<BodyKitStyle | null>(null);
+  const [showCurve, setShowCurve] = useState(false);
 
   const spec = getVehicleSpec(save.selectedVehicleId);
   const cust = save.customizations[spec.id] ?? createDefaultCustomization(spec);
@@ -376,7 +378,16 @@ export function Garage({ save, onUpdateSave, onPreviewRev, onClose }: GarageProp
                   />
                 </div>
                 <div>
-                  <div className="text-[11px] font-telemetry text-slate-300 mb-1.5">TIRE COMPOUND</div>
+                  <div className="flex items-center justify-between text-[11px] font-telemetry text-slate-300 mb-1.5">
+                    <span>TIRE COMPOUND</span>
+                    <button
+                      type="button"
+                      onClick={() => setShowCurve((v) => !v)}
+                      className="text-[10px] font-display uppercase px-2 py-0.5 border border-[#00f0ff]/60 text-[#00f0ff] hover:bg-[#00f0ff] hover:text-[#0c0e12] cursor-pointer"
+                    >
+                      {showCurve ? 'Hide Curve' : 'Power Curve'}
+                    </button>
+                  </div>
                   <div className="grid grid-cols-3 gap-2">
                     {(['street', 'grip', 'driftPro'] as TireCompound[]).map((tr) => {
                       const active = cust.upgrades.tires === tr;
@@ -404,6 +415,38 @@ export function Garage({ save, onUpdateSave, onPreviewRev, onClose }: GarageProp
                     })}
                   </div>
                 </div>
+                {showCurve && (() => {
+                  const basePts = samplePowerCurve(spec, cust, 16);
+                  const maxVal = Math.max(
+                    ...basePts.map((p) => Math.max(p.power, p.torque)),
+                    100
+                  );
+                  const peakHp = Math.max(...basePts.map((p) => p.power));
+                  const peakTq = Math.max(...basePts.map((p) => p.torque));
+                  const W = 280;
+                  const H = 64;
+                  const toPath = (key: 'power' | 'torque', pts: typeof basePts) =>
+                    pts
+                      .map((p, idx) => {
+                        const x = (idx / (pts.length - 1)) * W;
+                        const y = H - 6 - (p[key] / maxVal) * (H - 12);
+                        return `${idx === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
+                      })
+                      .join(' ');
+                  return (
+                    <div className="bg-black/55 border border-white/12 p-2">
+                      <div className="flex items-center justify-between text-[9px] font-telemetry mb-1">
+                        <span className="text-[#f5d000]">PWR {peakHp} HP</span>
+                        <span className="text-[#00f0ff]">TRQ {peakTq} NM</span>
+                        <span className="text-slate-400">1.5k–REDLINE</span>
+                      </div>
+                      <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-14 overflow-visible" role="img" aria-label="Power and torque curve">
+                        <path d={toPath('torque', basePts)} fill="none" stroke="#00f0ff" strokeWidth="1.8" opacity="0.88" />
+                        <path d={toPath('power', basePts)} fill="none" stroke="#f5d000" strokeWidth="2.1" />
+                      </svg>
+                    </div>
+                  );
+                })()}
               </div>
             </div>
           )}

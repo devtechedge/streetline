@@ -82,6 +82,7 @@ const saveSchema = z.object({
   ownedVehicleIds: z.array(z.string()).min(1),
   customizations: z.record(z.string(), customizationSchema),
   bestScores: z.record(z.string(), z.number()),
+  bestGhosts: z.record(z.string(), z.string()).optional(),
   contracts: z.array(contractSchema),
   hotPursuitRole: z.enum(['racer', 'cop']),
   settings: z.object({

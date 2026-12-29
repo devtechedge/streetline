@@ -1,6 +1,7 @@
 import { ActiveEventHud, ModeResultSummary, RacerAiState, TrackCourse, VehicleState } from '../types';
 import { getVehicleSpec } from '../customize';
 import { createVehicleState } from '../physics';
+import { RIVAL_PROFILES } from '../rivals';
 
 export interface StreetRaceState {
   course: TrackCourse;
@@ -15,10 +16,6 @@ export interface StreetRaceState {
   sideBetAmount: number;
   result: ModeResultSummary | null;
 }
-
-const RIVAL_NAMES = ['Koda V.', 'Mira K.', 'Jules T.', 'Ren S.', 'Nova D.'];
-const RIVAL_CARS = ['volta_hatch', 'tundra_wr', 'ironclad_v8', 'ronin_drift', 'corteza_v10'];
-const RIVAL_COLORS = ['#00d9f5', '#ff2e93', '#f59e0b', '#10b981', '#a855f7'];
 
 /**
  * Bounded, subtle rubber-banding multiplier so street races stay tense without teleporting.
@@ -49,7 +46,8 @@ export function createStreetRace(
   const racers: RacerAiState[] = [];
   // Proper staggered 2x2 F1/street starting grid ahead of player's slot (no rear-ending!)
   for (let i = 0; i < count; i++) {
-    const spec = getVehicleSpec(RIVAL_CARS[i % RIVAL_CARS.length]);
+    const profile = RIVAL_PROFILES[i % RIVAL_PROFILES.length];
+    const spec = getVehicleSpec(profile.vehicleId);
     const row = Math.floor(i / 2);
     const col = i % 2 === 0 ? -1 : 1;
     // Place rivals slightly ahead in staggered left/right lanes so player sees the whole pack immediately!
@@ -58,16 +56,16 @@ export function createStreetRace(
     const z = wp0.z + rz * col * 4.4 + fz * forwardOff;
     racers.push({
       id: `rival_${i}`,
-      name: RIVAL_NAMES[i % RIVAL_NAMES.length],
+      name: profile.name,
       vehicle: createVehicleState(`rival_${i}`, spec, x, z, heading, 0),
-      color: RIVAL_COLORS[i % RIVAL_COLORS.length],
-      accentColor: '#111418',
+      color: profile.color,
+      accentColor: profile.accentColor,
       targetWaypoint: 1,
       lap: 0,
       progress: 0,
       finished: false,
       finishTime: 0,
-      aggression: 0.88 + i * 0.035,
+      aggression: profile.baseAggression,
     });
   }
 
@@ -134,7 +132,8 @@ export function stepStreetRace(state: StreetRaceState, player: VehicleState, dt:
       r.finishTime = state.elapsed;
     }
     if (!r.finished) {
-      const baseAgg = 0.88 + i * 0.035;
+      const profile = RIVAL_PROFILES[i % RIVAL_PROFILES.length];
+      const baseAgg = profile.baseAggression;
       const targetAgg = Math.max(0.78, Math.min(1.12, baseAgg * computeRubberBandFactor(playerProgress, r.progress)));
       r.aggression += (targetAgg - r.aggression) * Math.min(1, dt * 1.5);
     }
@@ -147,6 +146,18 @@ export function stepStreetRace(state: StreetRaceState, player: VehicleState, dt:
     const podiumMult = pos === 1 ? 1.0 : pos === 2 ? 0.65 : pos === 3 ? 0.42 : 0.25;
     let cash = Math.round(state.course.rewardCash * podiumMult);
     let sideBetOutcome: string | undefined;
+
+    // Detect close photo finish (closest rival within 14m or 0.25s finish-time delta)
+    let closestGapDist = Infinity;
+    let closestTimeGap = Infinity;
+    for (const r of state.racers) {
+      const d = Math.hypot(r.vehicle.x - player.x, r.vehicle.z - player.z);
+      if (d < closestGapDist) closestGapDist = d;
+      if (r.finished && r.finishTime > 0) {
+        closestTimeGap = Math.min(closestTimeGap, Math.abs(state.elapsed - r.finishTime));
+      }
+    }
+    const photoFinish = closestTimeGap <= 0.25 || closestGapDist <= 14;
 
     if (state.sideBetRival && state.sideBetAmount > 0) {
       if (pos === 1) {
@@ -161,7 +172,11 @@ export function stepStreetRace(state: StreetRaceState, player: VehicleState, dt:
       mode: 'streetRace',
       title: state.course.name,
       won,
-      reason: won ? 'Finished 1st place!' : `Finished ${pos}${pos === 2 ? 'nd' : pos === 3 ? 'rd' : 'th'} place`,
+      reason: photoFinish && won
+        ? 'Photo finish — 1st place by a bumper!'
+        : won
+          ? 'Finished 1st place!'
+          : `Finished ${pos}${pos === 2 ? 'nd' : pos === 3 ? 'rd' : 'th'} place`,
       cashEarned: cash,
       xpEarned: Math.round(state.course.rewardXp * podiumMult),
       heatDelta: state.course.heatBonus * 35,
@@ -169,6 +184,7 @@ export function stepStreetRace(state: StreetRaceState, player: VehicleState, dt:
       position: pos,
       totalRacers: state.racers.length + 1,
       sideBetOutcome,
+      photoFinish,
     };
     return { checkpointHit, completed: true };
   }

@@ -8,7 +8,17 @@ import {
   decodeBuildCode,
   encodeBuildCode,
   getVehicleSpec,
+  samplePowerCurve,
 } from './customize';
+import {
+  createGhostRecorder,
+  decodeGhost,
+  encodeGhost,
+  finalizeGhost,
+  sampleGhostAt,
+  stepGhostRecorder,
+} from './ghost';
+import { RIVAL_PROFILES } from './rivals';
 import { addBurstCharge, createInitialNitrousState, getBurstTier, stepNitrous } from './nitrous';
 import { createBayshoreWorld, getSurfaceProfileAt, queryGroundHeight, resolveBuildingCollision } from './world';
 import { createVehicleState, resolveVehicleToVehicleCollision, stepVehiclePhysics } from './physics';
@@ -636,4 +646,81 @@ test('lockdown triggers extractionBlastWarned and surfaces truck distance/bearin
   assert.ok(hud.objective.includes('TRUCK '));
   assert.ok(hud.objective.includes('EMP BLAST IN'));
 });
+
+test('ghost recorder encodes, decodes, rejects corruption, and interpolates angle wrap', () => {
+  const rec = createGhostRecorder('phantom_x05');
+  stepGhostRecorder(rec, 0, 0, 0, Math.PI - 0.05, 0.1);
+  stepGhostRecorder(rec, 10, 1, -20, -Math.PI + 0.05, 0.1);
+  stepGhostRecorder(rec, 20, 2, -40, -Math.PI + 0.15, 0.1);
+  const track = finalizeGhost(rec);
+  assert.ok(track !== null);
+  const encoded = encodeGhost(track);
+  assert.ok(encoded.startsWith('G1:phantom_x05:'));
+
+  const decoded = decodeGhost(encoded);
+  assert.ok(decoded !== null);
+  assert.equal(decoded.vehicleId, 'phantom_x05');
+  assert.equal(decoded.frames.length, 3);
+
+  const mid = sampleGhostAt(decoded, 0.05);
+  assert.ok(mid !== null);
+  assert.ok(Math.abs(mid.x - 5) < 0.2);
+  assert.ok(Math.abs(mid.y - 0.5) < 0.2);
+  assert.ok(Math.abs(Math.abs(mid.heading) - Math.PI) < 0.08, 'shortest-angle lerp should wrap cleanly near ±PI');
+
+  assert.equal(decodeGhost('BAD:data'), null);
+  assert.equal(decodeGhost('G1:solara_sc:-1:0,0,0,0'), null);
+});
+
+test('rival crew profiles have valid specs and streetRace flags close photo finishes', () => {
+  const world = createBayshoreWorld();
+  assert.equal(RIVAL_PROFILES.length, 5);
+  for (const r of RIVAL_PROFILES) {
+    assert.ok(VEHICLE_CATALOG.some((v) => v.id === r.vehicleId));
+  }
+  const sr = createStreetRace(world.courses.street_sprint, null, 0, 4);
+  assert.equal(sr.racers[0].name, RIVAL_PROFILES[0].name);
+  stepStreetRace(sr, createVehicleState('p', getVehicleSpec('solara_sc'), 0, 0, 0), 3.0);
+  const wps = world.courses.street_sprint.waypoints;
+  const finishWp = wps[wps.length - 1];
+  const player = createVehicleState('p', getVehicleSpec('solara_sc'), finishWp.x, finishWp.z, 0);
+  sr.playerWaypoint = wps.length - 1;
+  sr.racers[0].vehicle.x = finishWp.x + 5;
+  sr.racers[0].vehicle.z = finishWp.z;
+  const ev = stepStreetRace(sr, player, 0.1);
+  assert.equal(ev.completed, true);
+  assert.equal(sr.result?.photoFinish, true);
+});
+
+test('samplePowerCurve scales upward with engine and turbo upgrades', () => {
+  const spec = getVehicleSpec('solara_sc');
+  const stock = createDefaultCustomization(spec);
+  const tuned = createDefaultCustomization(spec);
+  tuned.upgrades.engine = 4;
+  tuned.upgrades.turbo = 4;
+  const stockCurve = samplePowerCurve(spec, stock, 12);
+  const tunedCurve = samplePowerCurve(spec, tuned, 12);
+  assert.equal(stockCurve.length, 12);
+  assert.ok(Math.max(...tunedCurve.map((p) => p.power)) > Math.max(...stockCurve.map((p) => p.power)));
+  assert.ok(Math.max(...tunedCurve.map((p) => p.torque)) > Math.max(...stockCurve.map((p) => p.torque)));
+});
+
+test('migrateSave keeps valid G1 ghosts and drops invalid entries', () => {
+  const rec = createGhostRecorder('solara_sc');
+  stepGhostRecorder(rec, 0, 0, 0, 0, 0.1);
+  stepGhostRecorder(rec, 2, 0, -5, 0, 0.1);
+  stepGhostRecorder(rec, 4, 0, -10, 0, 0.1);
+  const valid = encodeGhost(finalizeGhost(rec)!);
+  const migrated = migrateSave({
+    bestGhosts: {
+      'streetRace:street_circuit': valid,
+      'bad:key': 'corrupt',
+      'huge:key': 'G1:' + 'x'.repeat(25_000),
+    },
+  });
+  assert.equal(migrated.bestGhosts?.['streetRace:street_circuit'], valid);
+  assert.equal(migrated.bestGhosts?.['bad:key'], undefined);
+  assert.equal(migrated.bestGhosts?.['huge:key'], undefined);
+});
+
 

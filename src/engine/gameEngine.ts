@@ -70,6 +70,16 @@ import { DriftProState, createDriftPro, getDriftProHud, stepDriftPro } from '../
 import { LinkupState, createLinkup, getLinkupHud, recordLinkupJump, recordLinkupSmash, stepLinkup } from '../core/modes/linkup';
 import { HotPursuitState, createHotPursuit, getHotPursuitHud, stepHotPursuit } from '../core/modes/hotPursuit';
 import { LockdownState, createLockdown, getLockdownHud, stepLockdown } from '../core/modes/lockdown';
+import {
+  GhostRecorder,
+  GhostTrack,
+  createGhostRecorder,
+  decodeGhost,
+  encodeGhost,
+  finalizeGhost,
+  sampleGhostAt,
+  stepGhostRecorder,
+} from '../core/ghost';
 import { StreetlineRenderer } from './renderer';
 import { CityMeshBundle, buildBayshoreCity } from './cityMesh';
 import { VehicleMeshBundle, buildExtractionTruckMesh, buildTrafficMesh, buildVehicleMesh } from './carMesh';
@@ -153,6 +163,10 @@ export class StreetlineGameEngine {
   private lastTelegraphChirpTime = -10;
   private activeTelegraphs: Array<{ x: number; z: number; color: string }> = [];
   private chopperSweepPos = { x: 0, z: 0 };
+  private ghostKey: string | null = null;
+  private ghostRecorder: GhostRecorder | null = null;
+  private playbackGhost: GhostTrack | null = null;
+  private ghostMesh: THREE.Group | null = null;
 
   constructor(container: HTMLElement, initialSave: SaveDataV1, callbacks: EngineCallbacks) {
     this.save = initialSave;
@@ -451,6 +465,13 @@ export class StreetlineGameEngine {
       this.renderer.scene.remove(this.dragRivalMesh.group);
       this.dragRivalMesh = null;
     }
+    this.ghostKey = null;
+    this.ghostRecorder = null;
+    this.playbackGhost = null;
+    if (this.ghostMesh) {
+      this.renderer.scene.remove(this.ghostMesh);
+      this.ghostMesh = null;
+    }
 
     // Restore smashed world props on new event
     for (const act of this.world.activities) {
@@ -473,6 +494,38 @@ export class StreetlineGameEngine {
       this.renderer.scene.add(bundle.group);
       this.racerMeshes.set(r.id, bundle);
     }
+  }
+
+  private initGhostForEvent(key: string): void {
+    this.ghostKey = key;
+    this.ghostRecorder = createGhostRecorder(this.save.selectedVehicleId);
+    const raw = this.save.bestGhosts?.[key];
+    const decoded = raw ? decodeGhost(raw) : null;
+    this.playbackGhost = decoded;
+    if (!decoded) return;
+
+    const spec = getVehicleSpec(decoded.vehicleId);
+    const g = new THREE.Group();
+    const bodyGeo = new THREE.BoxGeometry(spec.width * 0.96, spec.height * 0.72, spec.length * 0.96);
+    const bodyMat = new THREE.MeshBasicMaterial({
+      color: '#00f0ff',
+      transparent: true,
+      opacity: 0.22,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const body = new THREE.Mesh(bodyGeo, bodyMat);
+    body.position.y = spec.height * 0.45;
+    g.add(body);
+    const edges = new THREE.LineSegments(
+      new THREE.EdgesGeometry(bodyGeo),
+      new THREE.LineBasicMaterial({ color: '#00f0ff', transparent: true, opacity: 0.65 })
+    );
+    edges.position.copy(body.position);
+    g.add(edges);
+    g.visible = false;
+    this.renderer.scene.add(g);
+    this.ghostMesh = g;
   }
 
   public startFreeRoam(): void {
@@ -526,6 +579,7 @@ export class StreetlineGameEngine {
       const h = Math.atan2(-(wp1.x - wp0.x), -(wp1.z - wp0.z));
       this.placePlayer(wp0.x, wp0.z, h);
       this.spawnRacerMeshes(this.streetRace.racers);
+      this.initGhostForEvent(`streetRace:${options.courseId ?? 'street_circuit'}`);
       this.pushPopup('STREET RACE', course.name, '#f5d000');
     } else if (mode === 'takeover') {
       const course = this.world.courses.takeover_docks;
@@ -548,6 +602,7 @@ export class StreetlineGameEngine {
       this.renderer.scene.add(this.dragRivalMesh.group);
       this.city.dragTreeGroup.position.set(start.x, 0, start.z - 8);
       this.city.dragTreeGroup.visible = true;
+      this.initGhostForEvent(`dragRace:${options.courseId ?? 'drag_quarter'}`);
       this.pushPopup('DRAG RACE', 'HIT GREEN LAUNCH', '#00f0ff');
     } else if (mode === 'driftPro') {
       const course = this.world.courses.drift_hills;
@@ -557,6 +612,7 @@ export class StreetlineGameEngine {
       const h = Math.atan2(-(wp1.x - wp0.x), -(wp1.z - wp0.z));
       this.placePlayer(wp0.x, wp0.z, h);
       this.spawnRacerMeshes([this.driftPro.paceRival]);
+      this.initGhostForEvent('driftPro:drift_hills');
       this.pushPopup('DRIFT PRO', 'TANDEM TOUGE', '#ff2e93');
     } else if (mode === 'linkup') {
       const course = this.world.courses.linkup_chaos;
@@ -741,6 +797,29 @@ export class StreetlineGameEngine {
         forfeitSessionCash(this.save);
       } else {
         this.save.unbankedCash += Math.round(totalCash * 0.5);
+      }
+    }
+
+    if (summary.photoFinish) {
+      this.pushPopup('PHOTO FINISH!', summary.won ? 'BY A BUMPER!' : 'RAZOR CLOSE', '#f5d000');
+      this.hitstopTimer = Math.max(this.hitstopTimer, 0.04);
+    }
+
+    // Persist compact PB ghost for supported replay modes
+    if (this.ghostKey && this.ghostRecorder) {
+      const recorded = finalizeGhost(this.ghostRecorder);
+      if (recorded) {
+        const prev = this.playbackGhost;
+        const isScoreMode = summary.mode === 'driftPro';
+        const prevBestScore = this.save.bestScores[summary.mode] ?? 0;
+        const better =
+          !prev ||
+          (isScoreMode
+            ? (summary.score ?? 0) >= prevBestScore
+            : summary.won && summary.timeSec < prev.timeSec);
+        if (better) {
+          this.save.bestGhosts = { ...(this.save.bestGhosts ?? {}), [this.ghostKey]: encodeGhost(recorded) };
+        }
       }
     }
 
@@ -945,6 +1024,17 @@ export class StreetlineGameEngine {
         }
       }
       const srEv = stepStreetRace(this.streetRace, this.player, dt);
+      if (this.streetRace.countdownTimer <= 0 && this.ghostRecorder) {
+        stepGhostRecorder(this.ghostRecorder, this.player.x, this.player.y, this.player.z, this.player.heading, dt);
+      }
+      if (this.ghostMesh && this.playbackGhost && this.streetRace.countdownTimer <= 0) {
+        const gf = sampleGhostAt(this.playbackGhost, this.streetRace.elapsed);
+        if (gf) {
+          this.ghostMesh.visible = true;
+          this.ghostMesh.position.set(gf.x, gf.y, gf.z);
+          this.ghostMesh.rotation.y = gf.heading;
+        }
+      }
       if (srEv.checkpointHit) this.audio.playBeep(740, 0.08);
       if (srEv.completed && this.streetRace.result) {
         this.finishMode(this.streetRace.result);
@@ -956,12 +1046,34 @@ export class StreetlineGameEngine {
         return;
       }
     } else if (this.dragRace) {
+      if (this.dragRace.phase === 'racing' && this.ghostRecorder) {
+        stepGhostRecorder(this.ghostRecorder, this.player.x, this.player.y, this.player.z, this.player.heading, dt);
+      }
+      if (this.ghostMesh && this.playbackGhost && this.dragRace.phase === 'racing') {
+        const gf = sampleGhostAt(this.playbackGhost, this.dragRace.raceTime);
+        if (gf) {
+          this.ghostMesh.visible = true;
+          this.ghostMesh.position.set(gf.x, gf.y, gf.z);
+          this.ghostMesh.rotation.y = gf.heading;
+        }
+      }
       if (stepDragRace(this.dragRace, this.player, input, dt) && this.dragRace.result) {
         this.finishMode(this.dragRace.result);
         return;
       }
     } else if (this.driftPro) {
       stepRacerAi(this.driftPro.paceRival, this.driftPro.course.waypoints, false, this.player, this.world, dt);
+      if (this.ghostRecorder) {
+        stepGhostRecorder(this.ghostRecorder, this.player.x, this.player.y, this.player.z, this.player.heading, dt);
+      }
+      if (this.ghostMesh && this.playbackGhost) {
+        const gf = sampleGhostAt(this.playbackGhost, this.driftPro.elapsed);
+        if (gf) {
+          this.ghostMesh.visible = true;
+          this.ghostMesh.position.set(gf.x, gf.y, gf.z);
+          this.ghostMesh.rotation.y = gf.heading;
+        }
+      }
       if (stepDriftPro(this.driftPro, this.player, dt) && this.driftPro.result) {
         this.finishMode(this.driftPro.result);
         return;
@@ -1065,10 +1177,14 @@ export class StreetlineGameEngine {
           Math.max(14, hit * 0.75),
           12
         );
-        if (hit > 24) this.hitstopTimer = 0.032;
+        if (hit > 24) this.hitstopTimer = Math.max(this.hitstopTimer, 0.032);
         if (this.player.esfActiveTimer > 0) {
           cop.vehicle.hp = Math.max(0, cop.vehicle.hp - 40);
           this.pushPopup('ESF RAM!', 'CRITICAL HIT', '#00f0ff');
+        }
+        if (cop.vehicle.hp <= 0) {
+          this.hitstopTimer = Math.max(this.hitstopTimer, 0.038);
+          this.pushPopup('TAKEDOWN!', '+COP WRECKED', '#f5d000');
         }
       }
     }

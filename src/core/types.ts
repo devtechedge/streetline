@@ -455,6 +455,7 @@ export interface ModeResultSummary {
   bestScore?: number;
   extractedRideId?: string;
   sideBetOutcome?: string;
+  photoFinish?: boolean;
 }
 
 export interface ActiveEventHud {
@@ -567,6 +568,7 @@ export interface SaveDataV1 {
   ownedVehicleIds: string[];
   customizations: Record<string, VehicleCustomization>;
   bestScores: Record<string, number>;
+  bestGhosts?: Record<string, string>;
   contracts: ContractDef[];
   hotPursuitRole: HotPursuitRole;
   settings: GameSettings;

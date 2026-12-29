@@ -104,6 +104,7 @@ export function createDefaultSave(): SaveDataV1 {
       [bike.id]: createDefaultCustomization(bike),
     },
     bestScores: {},
+    bestGhosts: {},
     contracts: createDefaultContracts(),
     hotPursuitRole: 'racer',
     settings: {
@@ -257,6 +258,16 @@ export function migrateSave(raw: unknown): SaveDataV1 {
     ownedVehicleIds: owned,
     customizations: obj.customizations && typeof obj.customizations === 'object' ? obj.customizations : fallback.customizations,
     bestScores: obj.bestScores && typeof obj.bestScores === 'object' ? obj.bestScores : {},
+    bestGhosts: (() => {
+      if (!obj.bestGhosts || typeof obj.bestGhosts !== 'object') return {};
+      const out: Record<string, string> = {};
+      for (const [k, v] of Object.entries(obj.bestGhosts)) {
+        if (typeof v === 'string' && v.startsWith('G1:') && v.length < 24_000) {
+          out[k] = v;
+        }
+      }
+      return out;
+    })(),
     contracts: Array.isArray(obj.contracts) && obj.contracts.length > 0 ? obj.contracts : fallback.contracts,
     hotPursuitRole: obj.hotPursuitRole === 'cop' ? 'cop' : 'racer',
     settings: (() => {

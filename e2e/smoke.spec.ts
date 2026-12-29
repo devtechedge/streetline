@@ -33,3 +33,92 @@ test('phone viewport has no horizontal overflow', async ({ page }) => {
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(overflow).toBeLessThanOrEqual(0);
 });
+
+test('garage upgrade persists in localStorage across reload', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+
+  await page.goto('/');
+  await expect(page.locator('[data-start="true"]')).toBeVisible({ timeout: 60_000 });
+  await page.getByRole('button', { name: /garage/i }).first().click();
+  await expect(page.getByRole('button', { name: /back to streets/i })).toBeVisible({ timeout: 15_000 });
+
+  await page.getByRole('button', { name: /performance/i }).click();
+  const initialCash = await page.evaluate(() => {
+    const raw = window.localStorage.getItem('streetline_overdrive_save_v1');
+    return raw ? (JSON.parse(raw) as { bankedCash: number }).bankedCash : 28000;
+  });
+
+  // Buy first affordable upgrade button in Performance tab
+  await page.getByRole('button', { name: /\$[\d,]+/ }).first().click();
+  await page.waitForTimeout(300);
+
+  const afterCash = await page.evaluate(() => {
+    const raw = window.localStorage.getItem('streetline_overdrive_save_v1');
+    return raw ? (JSON.parse(raw) as { bankedCash: number }).bankedCash : -1;
+  });
+  expect(afterCash).toBeGreaterThanOrEqual(0);
+  expect(afterCash).toBeLessThan(initialCash);
+
+  await page.reload();
+  await expect(page.locator('[data-start="true"]')).toBeVisible({ timeout: 60_000 });
+  const persistedCash = await page.evaluate(() => {
+    const raw = window.localStorage.getItem('streetline_overdrive_save_v1');
+    return raw ? (JSON.parse(raw) as { bankedCash: number }).bankedCash : -1;
+  });
+  expect(persistedCash).toBe(afterCash);
+  expect(errors).toEqual([]);
+});
+
+test('map launches Street Race and returns to title cleanly', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+
+  await page.goto('/?autostart=1');
+  await expect(page.getByRole('button', { name: 'Open City Map' })).toBeVisible({ timeout: 60_000 });
+  await page.getByRole('button', { name: 'Open City Map' }).click();
+  await expect(page.getByText('Bayshore Map & Events')).toBeVisible();
+  await page.getByText('Neon Loop Circuit').click();
+  await expect(page.getByRole('button', { name: 'Pause Game' })).toBeVisible({ timeout: 15_000 });
+
+  await page.getByRole('button', { name: 'Pause Game' }).click();
+  await expect(page.getByRole('heading', { name: /paused/i })).toBeVisible();
+  await page.getByRole('button', { name: /return to title/i }).click();
+  await expect(page.locator('[data-start="true"]')).toBeVisible({ timeout: 15_000 });
+  expect(errors).toEqual([]);
+});
+
+test('build code URL hash imports customization on boot', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+
+  await page.goto('/');
+  await expect(page.locator('[data-start="true"]')).toBeVisible({ timeout: 60_000 });
+  await page.getByRole('button', { name: /garage/i }).first().click();
+  await expect(page.getByRole('button', { name: /back to streets/i })).toBeVisible({ timeout: 15_000 });
+  await page.getByRole('button', { name: /share/i }).click();
+  const code = await page.locator('input[readonly]').inputValue();
+  expect(code.startsWith('SL1:')).toBe(true);
+
+  await page.goto(`/#build=${encodeURIComponent(code)}`);
+  await expect(page.locator('[data-start="true"]')).toBeVisible({ timeout: 60_000 });
+  expect(errors).toEqual([]);
+});
+
+test('keyboard pause, resume, reset, and pursuit tech keys work without errors', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+
+  await page.goto('/?autostart=1');
+  await expect(page.getByRole('button', { name: 'Open City Map' })).toBeVisible({ timeout: 60_000 });
+
+  await page.keyboard.press('1');
+  await page.keyboard.press('2');
+  await page.keyboard.press('3');
+  await page.keyboard.press('r');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('heading', { name: /paused/i })).toBeVisible({ timeout: 10_000 });
+  await page.getByRole('button', { name: /resume/i }).click();
+  await expect(page.getByRole('button', { name: 'Open City Map' })).toBeVisible();
+  expect(errors).toEqual([]);
+});

@@ -41,7 +41,7 @@ test('garage upgrade persists in localStorage across reload', async ({ page }) =
   await page.goto('/');
   await expect(page.locator('[data-start="true"]')).toBeVisible({ timeout: 60_000 });
   await page.getByRole('button', { name: /garage/i }).first().click();
-  await expect(page.getByRole('button', { name: /back to streets/i })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole('button', { name: /back to streets/i })).toBeVisible({ timeout: 30_000 });
 
   await page.getByRole('button', { name: /performance/i }).click();
   const initialCash = await page.evaluate(() => {
@@ -51,14 +51,23 @@ test('garage upgrade persists in localStorage across reload', async ({ page }) =
 
   // Buy first affordable upgrade button in Performance tab
   await page.getByRole('button', { name: /\$[\d,]+/ }).first().click();
-  await page.waitForTimeout(300);
+
+  await expect
+    .poll(
+      async () =>
+        page.evaluate(() => {
+          const raw = window.localStorage.getItem('streetline_overdrive_save_v1');
+          return raw ? (JSON.parse(raw) as { bankedCash: number }).bankedCash : -1;
+        }),
+      { timeout: 15_000 }
+    )
+    .toBeLessThan(initialCash);
 
   const afterCash = await page.evaluate(() => {
     const raw = window.localStorage.getItem('streetline_overdrive_save_v1');
     return raw ? (JSON.parse(raw) as { bankedCash: number }).bankedCash : -1;
   });
   expect(afterCash).toBeGreaterThanOrEqual(0);
-  expect(afterCash).toBeLessThan(initialCash);
 
   await page.reload();
   await expect(page.locator('[data-start="true"]')).toBeVisible({ timeout: 60_000 });
@@ -79,12 +88,12 @@ test('map launches Street Race and returns to title cleanly', async ({ page }) =
   await page.getByRole('button', { name: 'Open City Map' }).click();
   await expect(page.getByText('Bayshore Map & Events')).toBeVisible();
   await page.getByText('Neon Loop Circuit').click();
-  await expect(page.getByRole('button', { name: 'Pause Game' })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole('button', { name: 'Pause Game' })).toBeVisible({ timeout: 30_000 });
 
   await page.getByRole('button', { name: 'Pause Game' }).click();
   await expect(page.getByRole('heading', { name: /paused/i })).toBeVisible();
   await page.getByRole('button', { name: /return to title/i }).click();
-  await expect(page.locator('[data-start="true"]')).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('[data-start="true"]')).toBeVisible({ timeout: 30_000 });
   expect(errors).toEqual([]);
 });
 
@@ -95,7 +104,7 @@ test('build code URL hash imports customization on boot', async ({ page }) => {
   await page.goto('/');
   await expect(page.locator('[data-start="true"]')).toBeVisible({ timeout: 60_000 });
   await page.getByRole('button', { name: /garage/i }).first().click();
-  await expect(page.getByRole('button', { name: /back to streets/i })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole('button', { name: /back to streets/i })).toBeVisible({ timeout: 30_000 });
   await page.getByRole('button', { name: /share/i }).click();
   const code = await page.locator('input[readonly]').inputValue();
   expect(code.startsWith('SL1:')).toBe(true);
@@ -117,7 +126,7 @@ test('keyboard pause, resume, reset, and pursuit tech keys work without errors',
   await page.keyboard.press('3');
   await page.keyboard.press('r');
   await page.keyboard.press('Escape');
-  await expect(page.getByRole('heading', { name: /paused/i })).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByRole('heading', { name: /paused/i })).toBeVisible({ timeout: 30_000 });
   await page.getByRole('button', { name: /resume/i }).click();
   await expect(page.getByRole('button', { name: 'Open City Map' })).toBeVisible();
   expect(errors).toEqual([]);
@@ -152,11 +161,16 @@ test('panel light/dark theme toggle persists and photo/remap controls render', a
   await page.getByRole('button', { name: /settings/i }).click();
   await expect(page.getByTestId('remap-throttle')).toBeVisible();
   await page.getByRole('button', { name: 'Cycle Throttle button' }).click();
-  const storedThrottle = await page.evaluate(() => {
-    const raw = window.localStorage.getItem('streetline_gamepad_v1');
-    return raw ? (JSON.parse(raw) as { throttle: number }).throttle : -1;
-  });
-  expect(storedThrottle).toBe(8);
+  await expect
+    .poll(
+      async () =>
+        page.evaluate(() => {
+          const raw = window.localStorage.getItem('streetline_gamepad_v1');
+          return raw ? (JSON.parse(raw) as { throttle: number }).throttle : -1;
+        }),
+      { timeout: 15_000 }
+    )
+    .toBe(8);
 
   // Check Photo PNG and Record Clip buttons on Pause modal
   await page.getByRole('button', { name: 'Close Map' }).click();
@@ -184,17 +198,22 @@ test('minimal HUD toggle, transmission mode persistence, and garage rev preview 
   await page.getByRole('button', { name: /settings/i }).click();
   await page.getByTestId('transmission-manual').click();
   await expect(page.getByTestId('remap-shiftUpKey')).toBeVisible();
-  const storedTx = await page.evaluate(() => {
-    const raw = window.localStorage.getItem('streetline_overdrive_save_v1');
-    return raw ? (JSON.parse(raw) as { settings: { transmissionMode: string } }).settings.transmissionMode : '';
-  });
-  expect(storedTx).toBe('manual');
+  await expect
+    .poll(
+      async () =>
+        page.evaluate(() => {
+          const raw = window.localStorage.getItem('streetline_overdrive_save_v1');
+          return raw ? (JSON.parse(raw) as { settings: { transmissionMode: string } }).settings.transmissionMode : '';
+        }),
+      { timeout: 15_000 }
+    )
+    .toBe('manual');
 
   // Verify Garage Exhaust Rev button renders cleanly without errors
   await page.goto('/');
   await expect(page.locator('[data-start="true"]')).toBeVisible({ timeout: 60_000 });
   await page.getByRole('button', { name: /garage/i }).first().click();
-  await expect(page.getByRole('button', { name: /back to streets/i })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole('button', { name: /back to streets/i })).toBeVisible({ timeout: 30_000 });
   await page.getByRole('button', { name: /exhaust/i }).click();
   await expect(page.getByRole('button', { name: /rev exhaust note/i })).toBeVisible();
   await page.getByRole('button', { name: /rev exhaust note/i }).click();

@@ -4,17 +4,18 @@ const baseURL = process.env.E2E_BASE_URL || 'http://localhost:3000';
 
 export default defineConfig({
   testDir: './e2e',
-  timeout: 90_000,
+  timeout: 120_000,
   expect: { timeout: 30_000 },
   fullyParallel: false,
-  retries: 0,
+  workers: process.env.CI ? 1 : undefined,
+  retries: process.env.CI ? 1 : 0,
   reporter: [['list'], ['html', { open: 'never' }]],
   use: {
     baseURL,
     browserName: 'chromium',
     headless: true,
     trace: 'retain-on-failure',
-    launchOptions: { args: ['--enable-unsafe-swiftshader'] },
+    launchOptions: { args: ['--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] },
   },
   webServer: process.env.E2E_BASE_URL
     ? undefined

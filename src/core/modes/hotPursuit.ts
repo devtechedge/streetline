@@ -116,8 +116,9 @@ export function stepHotPursuit(
       }
       remaining++;
       const d = Math.hypot(s.vehicle.x - player.x, s.vehicle.z - player.z);
-      if (d < 8 && Math.abs(player.speed) > 10) {
-        s.vehicle.hp = Math.max(0, s.vehicle.hp - 22 * dt);
+      if (d < 9.5 && Math.abs(player.speed) > 10) {
+        const relSpeed = Math.hypot(player.vx - s.vehicle.vx, player.vz - s.vehicle.vz);
+        s.vehicle.hp = Math.max(0, s.vehicle.hp - (20 + Math.min(28, relSpeed * 0.65)) * dt);
       }
     }
     if (remaining === 0) {
@@ -159,13 +160,23 @@ export function getHotPursuitHud(state: HotPursuitState, player?: VehicleState):
   const idx = state.playerWaypoint % wps.length;
   const wp = wps[idx];
   const dist = player && wp && state.role === 'racer' ? Math.round(Math.hypot(wp.x - player.x, wp.z - player.z)) : undefined;
+  let nearestDist: number | undefined;
+  if (state.role === 'cop' && player) {
+    let best = Infinity;
+    for (const r of state.racers) {
+      if (r.finished) continue;
+      const d = Math.hypot(r.vehicle.x - player.x, r.vehicle.z - player.z);
+      if (d < best) best = d;
+    }
+    if (Number.isFinite(best)) nearestDist = Math.round(best);
+  }
   return {
     mode: 'hotPursuit',
     title: state.role === 'cop' ? 'Hot Pursuit · Cop' : 'Hot Pursuit · Racer',
     objective:
       state.role === 'cop'
-        ? `BUST RACERS (${remaining} LEFT) · [1] SPIKE [2] EMP [3] ESF`
-        : `FINISH ${state.playerWaypoint}/${wps.length} · EVADE COPS`,
+        ? `BUST RACERS (${remaining} LEFT${nearestDist !== undefined ? ` · ${nearestDist}m` : ''}) · [1] SPIKE [2] EMP [3] ESF`
+        : `FINISH ${state.playerWaypoint}/${wps.length}${dist !== undefined ? ` · ${dist}m` : ''} · EVADE COPS`,
     timerSec: state.timeRemaining,
     role: state.role,
     racersRemaining: remaining,

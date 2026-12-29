@@ -6,6 +6,8 @@ export interface LinkupState {
   maxRounds: 3;
   roundTarget: number;
   roundProgress: number;
+  momentumStreak: number;
+  momentumTimer: number;
   timeRemaining: number;
   elapsed: number;
   finished: boolean;
@@ -19,6 +21,8 @@ export function createLinkup(course: TrackCourse): LinkupState {
     maxRounds: 3,
     roundTarget: 4, // Round 1: Smash 4 destructibles
     roundProgress: 0,
+    momentumStreak: 0,
+    momentumTimer: 0,
     timeRemaining: 50,
     elapsed: 0,
     finished: false,
@@ -28,25 +32,36 @@ export function createLinkup(course: TrackCourse): LinkupState {
 
 export function recordLinkupSmash(state: LinkupState): void {
   if (state.finished || state.round !== 1) return;
+  state.momentumStreak = Math.min(5, state.momentumStreak + 1);
+  state.momentumTimer = 6.0;
   state.roundProgress = Math.min(state.roundTarget, state.roundProgress + 1);
 }
 
 export function recordLinkupJump(state: LinkupState, airTimeSec: number): void {
   if (state.finished || state.round !== 2) return;
-  state.roundProgress = Math.min(state.roundTarget, state.roundProgress + Math.round(airTimeSec * 45));
+  state.momentumStreak = Math.min(5, state.momentumStreak + 1);
+  state.momentumTimer = 6.0;
+  const mult = 1 + state.momentumStreak * 0.1;
+  state.roundProgress = Math.min(state.roundTarget, state.roundProgress + Math.round(airTimeSec * 45 * mult));
 }
 
 export function stepLinkup(state: LinkupState, player: VehicleState, dt: number): { roundCleared: boolean; completed: boolean } {
   if (state.finished) return { roundCleared: false, completed: true };
   state.elapsed += dt;
   state.timeRemaining = Math.max(0, state.timeRemaining - dt);
+  if (state.momentumTimer > 0) {
+    state.momentumTimer = Math.max(0, state.momentumTimer - dt);
+    if (state.momentumTimer === 0) state.momentumStreak = 0;
+  }
 
   if (state.round === 3) {
+    const mult = 1 + state.momentumStreak * 0.1;
     if (player.drifting && Math.abs(player.speed) > 9) {
-      state.roundProgress = Math.min(state.roundTarget, state.roundProgress + 280 * dt);
+      state.roundProgress = Math.min(state.roundTarget, state.roundProgress + 280 * mult * dt);
+      state.momentumTimer = 4.0;
     }
     if (Math.abs(player.speed) > 54) {
-      state.roundProgress = Math.min(state.roundTarget, state.roundProgress + 180 * dt);
+      state.roundProgress = Math.min(state.roundTarget, state.roundProgress + 180 * mult * dt);
     }
   }
 
@@ -93,12 +108,13 @@ export function stepLinkup(state: LinkupState, player: VehicleState, dt: number)
 }
 
 export function getLinkupHud(state: LinkupState): ActiveEventHud {
+  const streakBadge = state.momentumStreak >= 2 ? ` · x${(1 + state.momentumStreak * 0.1).toFixed(1)}` : '';
   const objective =
     state.round === 1
-      ? `ROUND 1: SMASH PROPS (${Math.floor(state.roundProgress)}/${state.roundTarget})`
+      ? `ROUND 1: SMASH PROPS (${Math.floor(state.roundProgress)}/${state.roundTarget})${streakBadge}`
       : state.round === 2
-        ? `ROUND 2: BIG AIR METERS (${Math.floor(state.roundProgress)}/${state.roundTarget}m)`
-        : `ROUND 3: DRIFT / SPEED (${Math.floor(state.roundProgress)}/${state.roundTarget})`;
+        ? `ROUND 2: BIG AIR METERS (${Math.floor(state.roundProgress)}/${state.roundTarget}m)${streakBadge}`
+        : `ROUND 3: DRIFT / SPEED (${Math.floor(state.roundProgress)}/${state.roundTarget})${streakBadge}`;
   return {
     mode: 'linkup',
     title: state.course.name,

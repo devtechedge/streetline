@@ -45,6 +45,7 @@ export function Garage({ save, onUpdateSave, onPreviewRev, onClose }: GarageProp
   const [hoveredRideId, setHoveredRideId] = useState<string | null>(null);
   const [hoveredUpgrade, setHoveredUpgrade] = useState<Exclude<keyof UpgradeLevels, 'tires'> | null>(null);
   const [hoveredTires, setHoveredTires] = useState<TireCompound | null>(null);
+  const [hoveredBodyKit, setHoveredBodyKit] = useState<BodyKitStyle | null>(null);
 
   const spec = getVehicleSpec(save.selectedVehicleId);
   const cust = save.customizations[spec.id] ?? createDefaultCustomization(spec);
@@ -71,6 +72,10 @@ export function Garage({ save, onUpdateSave, onPreviewRev, onClose }: GarageProp
       };
       return { label: hoveredTires === 'driftPro' ? 'DRIFT PRO' : hoveredTires.toUpperCase(), stats: computeEffectiveStats(spec, nextCust) };
     }
+    if (tab === 'body' && hoveredBodyKit && hoveredBodyKit !== cust.bodyKit) {
+      const nextCust: VehicleCustomization = { ...cust, bodyKit: hoveredBodyKit };
+      return { label: `${hoveredBodyKit.toUpperCase()} KIT`, stats: computeEffectiveStats(spec, nextCust) };
+    }
     return null;
   })();
 
@@ -80,6 +85,7 @@ export function Garage({ save, onUpdateSave, onPreviewRev, onClose }: GarageProp
     { key: 'handling', label: 'HND', cur: stats.handling, next: candidate?.stats.handling ?? stats.handling, max: 1.0 },
     { key: 'drift', label: 'DRF', cur: stats.driftFactor, next: candidate?.stats.driftFactor ?? stats.driftFactor, max: 1.0 },
     { key: 'brake', label: 'BRK', cur: stats.brake, next: candidate?.stats.brake ?? stats.brake, max: 45 },
+    { key: 'durability', label: 'DUR', cur: stats.maxHp, next: candidate?.stats.maxHp ?? stats.maxHp, max: 185 },
   ];
 
   const patchCust = (patch: Partial<VehicleCustomization>, rebuild = true) => {
@@ -412,6 +418,8 @@ export function Garage({ save, onUpdateSave, onPreviewRev, onClose }: GarageProp
                       key={k}
                       type="button"
                       onClick={() => patchCust({ bodyKit: k })}
+                      onMouseEnter={() => setHoveredBodyKit(k)}
+                      onMouseLeave={() => setHoveredBodyKit(null)}
                       className={`py-1.5 font-display uppercase border cursor-pointer ${
                         cust.bodyKit === k ? 'bg-[#f5d000] text-[#0c0e12] border-[#f5d000]' : 'border-white/15 text-white'
                       }`}

@@ -32,7 +32,7 @@ export function PauseModal({
 
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/65 p-4">
-      <div className="hud-panel w-full max-w-sm p-6">
+      <div className="hud-panel w-full max-w-sm max-h-[90vh] overflow-y-auto sl-scroll p-6">
         <div className="flex items-start justify-between gap-2 mb-1">
           <h2 className="font-display text-3xl italic text-[#f5d000] uppercase leading-none">Paused</h2>
           <ThemeToggle />
@@ -142,7 +142,7 @@ interface ResultModalProps {
 export function ResultModal({ summary, onPlayAgain, onFreeRoam, onGarage, onMap }: ResultModalProps) {
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/72 p-4">
-      <div className="hud-panel w-full max-w-md p-6">
+      <div className="hud-panel w-full max-w-md max-h-[90vh] overflow-y-auto sl-scroll p-6">
         <div className="flex items-center gap-3 mb-2">
           {summary.won ? (
             <Trophy className="w-8 h-8 text-[#f5d000]" />

@@ -507,7 +507,14 @@ export function encodeBuildCode(vehicleId: string, cust: VehicleCustomization): 
 
 export function decodeBuildCode(code: string): { vehicleId: string; customization: VehicleCustomization } | null {
   try {
-    const trimmed = code.trim().replace(/^#build=/, '');
+    let trimmed = code.trim().replace(/^#build=/, '');
+    if (trimmed.includes('%')) {
+      try {
+        trimmed = decodeURIComponent(trimmed);
+      } catch {
+        // Keep raw value if input contains stray percent characters
+      }
+    }
     const raw = trimmed.startsWith('SL1:') ? trimmed.slice(4) : trimmed;
     const parsed = JSON.parse(base64ToUtf8(raw)) as Partial<ShareBuildPayload>;
     if (!parsed || typeof parsed.vehicleId !== 'string') return null;

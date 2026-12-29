@@ -20,6 +20,17 @@ const RIVAL_NAMES = ['Koda V.', 'Mira K.', 'Jules T.', 'Ren S.', 'Nova D.'];
 const RIVAL_CARS = ['volta_hatch', 'tundra_wr', 'ironclad_v8', 'ronin_drift', 'corteza_v10'];
 const RIVAL_COLORS = ['#00d9f5', '#ff2e93', '#f59e0b', '#10b981', '#a855f7'];
 
+/**
+ * Bounded, subtle rubber-banding multiplier so street races stay tense without teleporting.
+ * Returns < 1 when the rival is far ahead of the player, > 1 when far behind.
+ */
+export function computeRubberBandFactor(playerProgress: number, rivalProgress: number): number {
+  const delta = playerProgress - rivalProgress;
+  // delta > 0 means player leads -> rival gets gentle catch-up boost; delta < 0 -> rival eases slightly
+  const raw = 1 + Math.max(-0.85, Math.min(0.95, delta * 0.045)) * 0.095;
+  return Math.max(0.92, Math.min(1.09, raw));
+}
+
 export function createStreetRace(
   course: TrackCourse,
   sideBetRival: string | null = null,
@@ -114,12 +125,18 @@ export function stepStreetRace(state: StreetRaceState, player: VehicleState, dt:
 
   const playerProgress = state.playerLap * wps.length + state.playerWaypoint - dist * 0.001;
   let pos = 1;
-  for (const r of state.racers) {
+  for (let i = 0; i < state.racers.length; i++) {
+    const r = state.racers[i];
     const aiDoneSprint = state.course.isSprint && r.finished;
     const aiDoneCircuit = !state.course.isSprint && r.lap >= state.course.laps;
     if ((aiDoneSprint || aiDoneCircuit) && !r.finished) {
       r.finished = true;
       r.finishTime = state.elapsed;
+    }
+    if (!r.finished) {
+      const baseAgg = 0.88 + i * 0.035;
+      const targetAgg = Math.max(0.78, Math.min(1.12, baseAgg * computeRubberBandFactor(playerProgress, r.progress)));
+      r.aggression += (targetAgg - r.aggression) * Math.min(1, dt * 1.5);
     }
     if (r.progress > playerProgress) pos++;
   }
@@ -170,8 +187,8 @@ export function getStreetRaceHud(state: StreetRaceState, player?: VehicleState):
       state.countdownTimer > 0
         ? `LAUNCH IN ${Math.ceil(state.countdownTimer)}...`
         : state.course.isSprint
-          ? `Checkpoint ${state.playerWaypoint}/${wps.length}`
-          : `Lap ${Math.min(state.course.laps, state.playerLap + 1)}/${state.course.laps}`,
+          ? `Checkpoint ${state.playerWaypoint}/${wps.length}${dist !== undefined ? ` · ${dist}m` : ''}`
+          : `Lap ${Math.min(state.course.laps, state.playerLap + 1)}/${state.course.laps}${dist !== undefined ? ` · ${dist}m` : ''}`,
     timerSec: state.elapsed,
     position: state.playerPosition,
     totalRacers: state.racers.length + 1,

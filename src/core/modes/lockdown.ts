@@ -87,6 +87,7 @@ export function createLockdown(lockupDefs: LockupVaultDef[], route: Vec2[]): Loc
 
 export interface LockdownStepEvents {
   openedLockup: LockupRuntimeState | null;
+  empBlastWarning: boolean;
   empBlastDetonated: boolean;
   extracted: boolean;
   failed: boolean;
@@ -103,6 +104,7 @@ export function stepLockdown(
 ): LockdownStepEvents {
   const ev: LockdownStepEvents = {
     openedLockup: null,
+    empBlastWarning: false,
     empBlastDetonated: false,
     extracted: false,
     failed: false,
@@ -199,6 +201,12 @@ export function stepLockdown(
     state.extractionClaimProgress = Math.max(0, state.extractionClaimProgress - dt * 0.15);
   }
 
+  // Warn player 12s before the extraction truck EMP blast surges
+  if (state.extractionTimer <= 12 && state.extractionTimer > 0 && !state.extractionBlastWarned) {
+    state.extractionBlastWarned = true;
+    ev.empBlastWarning = true;
+  }
+
   // Lethal EMP blast when truck departs!
   if (state.extractionTimer <= 0) {
     ev.empBlastDetonated = true;
@@ -208,6 +216,7 @@ export function stepLockdown(
     }
     state.extractionTimer = 68;
     state.extractionClaimProgress = 0;
+    state.extractionBlastWarned = false;
   }
 
   if (player.hp <= 0 || state.elapsed >= state.maxTime) {
@@ -228,14 +237,50 @@ export function stepLockdown(
   return ev;
 }
 
-export function getLockdownHud(state: LockdownState): ActiveEventHud {
-  const target = state.carriedHotRide
+function bearingLabel(dx: number, dz: number): string {
+  const deg = (Math.atan2(dx, -dz) * 180) / Math.PI;
+  const norm = (deg + 360) % 360;
+  const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+  return dirs[Math.round(norm / 45) % 8];
+}
+
+export function getLockdownHud(state: LockdownState, player?: VehicleState): ActiveEventHud {
+  let navHint = '';
+  if (player) {
+    if (state.carriedHotRide) {
+      const dx = state.extractionTruckPos.x - player.x;
+      const dz = state.extractionTruckPos.z - player.z;
+      navHint = ` · TRUCK ${Math.round(Math.hypot(dx, dz))}m ${bearingLabel(dx, dz)}`;
+    } else {
+      let bestDist = Infinity;
+      let bestDx = 0;
+      let bestDz = 0;
+      for (const l of state.lockups) {
+        if (l.claimed) continue;
+        const dx = l.x - player.x;
+        const dz = l.z - player.z;
+        const d = Math.hypot(dx, dz);
+        if (d < bestDist) {
+          bestDist = d;
+          bestDx = dx;
+          bestDz = dz;
+        }
+      }
+      if (Number.isFinite(bestDist)) {
+        navHint = ` · VAULT ${Math.round(bestDist)}m ${bearingLabel(bestDx, bestDz)}`;
+      }
+    }
+  }
+  const baseTarget = state.carriedHotRide
     ? 'CLAIM EXTRACTION TRUCK!'
     : 'RAID LOCKUP VAULT FOR HOT RIDE';
+  const empAlert = state.extractionBlastWarned
+    ? `EMP BLAST IN ${Math.ceil(state.extractionTimer)}s!`
+    : `EMP ${Math.ceil(state.extractionTimer)}s`;
   return {
     mode: 'lockdown',
     title: 'Lockdown Extraction',
-    objective: `${target} · EMP ${Math.ceil(state.extractionTimer)}s`,
+    objective: `${baseTarget}${navHint} · ${empAlert}`,
     timerSec: Math.max(0, state.maxTime - state.elapsed),
     lockdownZoneRadius: state.zoneRadius,
     lockdownZoneCenter: state.zoneCenter,

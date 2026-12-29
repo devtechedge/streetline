@@ -21,6 +21,7 @@ function StreetlineShell() {
   const recordedChunksRef = useRef<Blob[]>([]);
 
   const [save, setSave] = useState<SaveDataV1>(() => loadSaveData());
+  const saveRef = useRef<SaveDataV1>(save);
   const [phase, setPhase] = useState<GamePhase>('title');
   const [hud, setHud] = useState<HudSnapshot | null>(null);
   const [world, setWorld] = useState<BayshoreWorld | null>(null);
@@ -82,6 +83,10 @@ function StreetlineShell() {
     phaseRef.current = phase;
   }, [phase]);
 
+  useEffect(() => {
+    saveRef.current = save;
+  }, [save]);
+
   const applySave = useCallback((next: SaveDataV1, rebuildMesh = false) => {
     setSave(next);
     persistSaveData(next);
@@ -92,13 +97,14 @@ function StreetlineShell() {
     (code: string): boolean => {
       const decoded = decodeBuildCode(code);
       if (!decoded) return false;
+      const cur = saveRef.current;
       const next: SaveDataV1 = {
-        ...save,
-        selectedVehicleId: save.ownedVehicleIds.includes(decoded.vehicleId)
+        ...cur,
+        selectedVehicleId: cur.ownedVehicleIds.includes(decoded.vehicleId)
           ? decoded.vehicleId
-          : save.selectedVehicleId,
+          : cur.selectedVehicleId,
         customizations: {
-          ...save.customizations,
+          ...cur.customizations,
           [decoded.vehicleId]: decoded.customization,
         },
       };
@@ -107,7 +113,7 @@ function StreetlineShell() {
       engineRef.current?.setPhase('garage');
       return true;
     },
-    [save, applySave]
+    [applySave]
   );
 
   const handleOpenGarage = useCallback(() => {
@@ -190,6 +196,17 @@ function StreetlineShell() {
       engineRef.current = null;
     };
   }, [handleOpenGarage, handleOpenMap, handleTogglePause]);
+
+  // Live URL hash build-code import (#build=SL1:...) without requiring a full page reload
+  useEffect(() => {
+    const onHashChange = () => {
+      if (typeof window !== 'undefined' && window.location.hash.includes('build=')) {
+        handleImportBuildCode(window.location.hash);
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, [handleImportBuildCode]);
 
   // Title Enter/Space quick-start handshake (ignore text inputs such as Paste Build Code)
   useEffect(() => {

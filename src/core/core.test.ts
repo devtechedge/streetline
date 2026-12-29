@@ -30,13 +30,13 @@ import {
   heatMultiplier,
   migrateSave,
 } from './economy';
-import { createStreetRace, stepStreetRace } from './modes/streetRace';
-import { awardTakeoverPoints, createTakeover, stepTakeover } from './modes/takeover';
-import { createDragRace, stepDragRace } from './modes/dragRace';
+import { computeRubberBandFactor, createStreetRace, stepStreetRace } from './modes/streetRace';
+import { awardTakeoverPoints, createTakeover, getTakeoverHud, stepTakeover } from './modes/takeover';
+import { createDragRace, getDragRaceHud, stepDragRace } from './modes/dragRace';
 import { createDriftPro, stepDriftPro } from './modes/driftPro';
 import { createLinkup, recordLinkupJump, recordLinkupSmash, stepLinkup } from './modes/linkup';
 import { createHotPursuit, stepHotPursuit } from './modes/hotPursuit';
-import { createLockdown, stepLockdown } from './modes/lockdown';
+import { createLockdown, getLockdownHud, stepLockdown } from './modes/lockdown';
 import { GARAGE_TARGET_NDC_Y, computeGarageCameraPose, garageNdcY } from './garageCamera';
 import { DEFAULT_GAMEPAD_BINDINGS, formatGamepadButton, sanitizeGamepadBindings } from './gamepad';
 
@@ -66,6 +66,11 @@ test('build code encodes and decodes cleanly via Base64 round-trip', () => {
   assert.equal(decoded.customization.driftBias, 82);
   assert.equal(decoded.customization.upgrades.engine, 3);
   assert.equal(decoded.customization.upgrades.tires, 'driftPro');
+
+  const fromEncodedHash = decodeBuildCode(`#build=${encodeURIComponent(code)}`);
+  assert.ok(fromEncodedHash !== null);
+  assert.equal(fromEncodedHash.vehicleId, 'phantom_x05');
+  assert.equal(fromEncodedHash.customization.primaryColor, '#ff2e93');
 });
 
 test('performance index climbs across tiers with upgrades', () => {
@@ -580,3 +585,55 @@ test('migrateSave preserves legacy saves missing Phase 1-6 GameSettings fields',
   assert.equal(migrated.settings.minimalHud, false);
   assert.equal(migrated.settings.shakeIntensity, 1);
 });
+
+test('streetRace rubber-band factor stays bounded and favors trailing rivals', () => {
+  const behind = computeRubberBandFactor(10, 0);
+  const ahead = computeRubberBandFactor(0, 10);
+  const even = computeRubberBandFactor(4, 4);
+  assert.equal(even, 1);
+  assert.ok(behind > 1 && behind <= 1.09);
+  assert.ok(ahead < 1 && ahead >= 0.92);
+});
+
+test('takeover awards dual and triple stunt chain synergy bonuses', () => {
+  const world = createBayshoreWorld();
+  const to = createTakeover(world.courses.takeover_docks);
+  awardTakeoverPoints(to, 100, 0, 'drift');
+  assert.equal(to.chainStages.length, 1);
+  awardTakeoverPoints(to, 100, 0, 'air');
+  assert.equal(to.chainLabel, 'DUAL CHAIN +400');
+  awardTakeoverPoints(to, 100, 0, 'smash');
+  assert.equal(to.chainLabel, 'TRIPLE CHAIN +900!');
+  assert.ok(getTakeoverHud(to).objective.includes('TRIPLE CHAIN'));
+});
+
+test('dragRace builds burnout heat in staging and shows Christmas tree cue', () => {
+  const world = createBayshoreWorld();
+  const dr = createDragRace(world.courses.drag_quarter);
+  const p = createVehicleState('p', getVehicleSpec('solara_sc'), 0, 0, 0);
+  const inp = createEmptyInput();
+  inp.throttle = 1;
+  inp.brake = 1;
+  for (let i = 0; i < 65; i++) {
+    stepDragRace(dr, p, inp, 1 / 60);
+  }
+  assert.ok(dr.burnoutHeat >= 0.45);
+  const hud = getDragRaceHud(dr, p);
+  assert.ok(hud.objective.includes('AMBER') || hud.objective.includes('SET!'));
+  assert.ok(hud.objective.includes('HOT TIRES'));
+});
+
+test('lockdown triggers extractionBlastWarned and surfaces truck distance/bearing', () => {
+  const world = createBayshoreWorld();
+  const ld = createLockdown(world.lockups, world.extractionRoute);
+  const p = createVehicleState('p', getVehicleSpec('apex_r1000'), 0, 0, 0);
+  ld.carriedHotRide = 'phantom_x05';
+  ld.extractionTimer = 11.5;
+  const ev = stepLockdown(ld, p, true, 0, world.extractionRoute, 0.1);
+  assert.equal(ev.empBlastWarning, true);
+  assert.equal(ld.extractionBlastWarned, true);
+  const hud = getLockdownHud(ld, p);
+  assert.ok(hud.objective.includes('TRUCK '));
+  assert.ok(hud.objective.includes('EMP BLAST IN'));
+});
+

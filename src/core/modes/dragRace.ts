@@ -13,6 +13,7 @@ export interface DragRaceState {
   launchZone: [number, number];
   gear: number;
   engineHeat: number; // 0..100 overheat risk
+  burnoutHeat: number; // 0..1 tire-warm staging grip bonus
   blownShifts: number;
   shiftFeedback: string;
   shiftFeedbackTimer: number;
@@ -40,6 +41,7 @@ export function createDragRace(course: TrackCourse): DragRaceState {
     launchZone: [0.68, 0.84],
     gear: 1,
     engineHeat: 15,
+    burnoutHeat: 0,
     blownShifts: 0,
     shiftFeedback: 'HOLD THROTTLE IN GREEN ZONE',
     shiftFeedbackTimer: 3.0,
@@ -64,11 +66,15 @@ export function stepDragRace(
   }
 
   if (state.phase === 'staging') {
-    // Player revs engine during countdown to hit green launch zone
+    // Player revs engine during countdown to hit green launch zone & warm slicks
     if (input.throttle > 0.1) {
       state.rpm = Math.min(1, state.rpm + dt * 0.92 * input.throttle);
+      if (state.rpm >= state.launchZone[0] || input.brake > 0.2) {
+        state.burnoutHeat = Math.min(1, state.burnoutHeat + dt * 0.55);
+      }
     } else {
       state.rpm = Math.max(0.16, state.rpm - dt * 0.65);
+      state.burnoutHeat = Math.max(0, state.burnoutHeat - dt * 0.18);
     }
     // Pin player at start line while staging
     player.vx = 0;
@@ -79,20 +85,21 @@ export function stepDragRace(
     if (state.stagingTimer <= 0) {
       state.phase = 'racing';
       const inGreen = state.rpm >= state.launchZone[0] && state.rpm <= state.launchZone[1];
+      const warmGripBonus = state.burnoutHeat >= 0.45 ? 4.5 : state.burnoutHeat * 4.0;
       if (inGreen) {
-        state.shiftFeedback = 'PERFECT LAUNCH!';
-        player.vx = -Math.sin(player.heading) * 24;
-        player.vz = -Math.cos(player.heading) * 24;
+        state.shiftFeedback = state.burnoutHeat >= 0.45 ? 'PERFECT HOT-TIRE LAUNCH!' : 'PERFECT LAUNCH!';
+        player.vx = -Math.sin(player.heading) * (24 + warmGripBonus);
+        player.vz = -Math.cos(player.heading) * (24 + warmGripBonus);
         player.nitrous.burstCharge = Math.min(300, player.nitrous.burstCharge + 100);
       } else if (state.rpm > state.launchZone[1]) {
         state.shiftFeedback = 'WHEELSPIN! LATE GRIP';
         state.engineHeat += 14;
-        player.vx = -Math.sin(player.heading) * 10;
-        player.vz = -Math.cos(player.heading) * 10;
+        player.vx = -Math.sin(player.heading) * (10 + warmGripBonus * 0.5);
+        player.vz = -Math.cos(player.heading) * (10 + warmGripBonus * 0.5);
       } else {
         state.shiftFeedback = 'GOOD LAUNCH';
-        player.vx = -Math.sin(player.heading) * 15;
-        player.vz = -Math.cos(player.heading) * 15;
+        player.vx = -Math.sin(player.heading) * (15 + warmGripBonus * 0.65);
+        player.vz = -Math.cos(player.heading) * (15 + warmGripBonus * 0.65);
       }
       state.shiftFeedbackTimer = 1.6;
       state.gear = 1;
@@ -187,13 +194,16 @@ export function stepDragRace(
 export function getDragRaceHud(state: DragRaceState, player: VehicleState): ActiveEventHud {
   const dist = Math.hypot(player.x - state.startX, player.z - state.startZ);
   const rem = Math.max(0, Math.round(state.totalDistance - dist));
+  const treeStage =
+    state.stagingTimer > 1.8 ? 'RED' : state.stagingTimer > 0.9 ? 'AMBER' : state.stagingTimer > 0 ? 'SET!' : 'GREEN!';
+  const tireLabel = state.burnoutHeat >= 0.45 ? ' · HOT TIRES' : '';
   return {
     mode: 'dragRace',
     title: state.course.name,
     objective:
       state.phase === 'staging'
-        ? `LAUNCH IN ${Math.max(0, state.stagingTimer).toFixed(1)}s`
-        : 'SHIFT [F / Q] IN GREEN',
+        ? `${treeStage} · LAUNCH ${Math.max(0, state.stagingTimer).toFixed(1)}s${tireLabel}`
+        : `SHIFT [Q / F] IN GREEN · ${rem}m LEFT`,
     timerSec: state.raceTime,
     dragPhase: state.phase,
     dragRpmZone: state.launchZone,

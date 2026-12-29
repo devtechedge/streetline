@@ -219,3 +219,28 @@ test('minimal HUD toggle, transmission mode persistence, and garage rev preview 
   await page.getByRole('button', { name: /rev exhaust note/i }).click();
   expect(errors).toEqual([]);
 });
+
+test('hashchange imports build code live without full page reload', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+
+  await page.goto('/');
+  await expect(page.locator('[data-start="true"]')).toBeVisible({ timeout: 60_000 });
+  await page.getByRole('button', { name: /garage/i }).first().click();
+  await expect(page.getByRole('button', { name: /back to streets/i })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText('DUR', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: /share/i }).click();
+  const code = await page.locator('input[readonly]').inputValue();
+  expect(code.startsWith('SL1:')).toBe(true);
+
+  await page.getByRole('button', { name: /back to streets/i }).click();
+  await expect(page.getByRole('button', { name: 'Open City Map' })).toBeVisible({ timeout: 30_000 });
+
+  // Trigger hashchange in the already-open tab — should immediately jump into Garage
+  await page.evaluate((c) => {
+    window.location.hash = `build=${encodeURIComponent(c)}`;
+  }, code);
+  await expect(page.getByRole('button', { name: /back to streets/i })).toBeVisible({ timeout: 15_000 });
+  expect(errors).toEqual([]);
+});
+

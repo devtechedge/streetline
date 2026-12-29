@@ -1011,6 +1011,10 @@ export class StreetlineGameEngine {
         this.pushPopup('LOCKUP RAIDED!', ride.name, '#10b981');
         this.audio.playBurstChime(3, 'synth');
       }
+      if (ldEv.empBlastWarning) {
+        this.audio.playTelegraphChirp();
+        this.pushPopup('EMP SURGE IN 12S!', 'BOARD OR CLEAR TRUCK', '#ff5f00');
+      }
       if (ldEv.empBlastDetonated) {
         this.renderer.addShake(0.8);
         this.audio.playEmpPulse();
@@ -1490,7 +1494,7 @@ export class StreetlineGameEngine {
     if (this.driftPro) return getDriftProHud(this.driftPro, this.player);
     if (this.linkup) return getLinkupHud(this.linkup);
     if (this.hotPursuit) return getHotPursuitHud(this.hotPursuit, this.player);
-    if (this.lockdown) return getLockdownHud(this.lockdown);
+    if (this.lockdown) return getLockdownHud(this.lockdown, this.player);
     return null;
   }
 

@@ -14,6 +14,7 @@ export interface DriftProState {
   targetScore: number;
   currentWaypoint: number;
   tandemBonusActive: boolean;
+  tandemDistance: number;
   finished: boolean;
   result: ModeResultSummary | null;
 }
@@ -50,6 +51,7 @@ export function createDriftPro(course: TrackCourse): DriftProState {
     targetScore: course.targetScore ?? 18000,
     currentWaypoint: 1,
     tandemBonusActive: false,
+    tandemDistance: 8,
     finished: false,
     result: null,
   };
@@ -77,6 +79,7 @@ export function stepDriftPro(state: DriftProState, player: VehicleState, dt: num
     player.x - state.paceRival.vehicle.x,
     player.z - state.paceRival.vehicle.z
   );
+  state.tandemDistance = distPace;
   state.tandemBonusActive = distPace < 34 && player.drifting;
 
   if (player.drifting && Math.abs(player.speed) > 9) {
@@ -131,12 +134,15 @@ export function getDriftProHud(state: DriftProState, player?: VehicleState): Act
   const idx = state.currentWaypoint % wps.length;
   const wp = wps[idx];
   const dist = player && wp ? Math.round(Math.hypot(wp.x - player.x, wp.z - player.z)) : undefined;
+  const objective = state.tandemBonusActive
+    ? `TANDEM DRIFT BONUS x1.85! (${Math.round(state.tandemDistance)}m)`
+    : state.tandemDistance < 50
+      ? `TATSU ${Math.round(state.tandemDistance)}m · SLIDE FOR x1.85!`
+      : `Target: ${state.targetScore.toLocaleString()} pts`;
   return {
     mode: 'driftPro',
     title: state.course.name,
-    objective: state.tandemBonusActive
-      ? 'TANDEM DRIFT BONUS x1.85!'
-      : `Target: ${state.targetScore.toLocaleString()} pts`,
+    objective,
     timerSec: state.timeRemaining,
     score: state.score + Math.round(state.pendingPoints * state.combo),
     combo: state.combo,

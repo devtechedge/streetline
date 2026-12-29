@@ -35,7 +35,11 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className="dark">
+    <html lang="en" className="dark" suppressHydrationWarning>
+      <head>
+        {/* eslint-disable-next-line @next/next/no-sync-scripts */}
+        <script src="/theme-boot.js" />
+      </head>
       <body
         suppressHydrationWarning
         className="bg-[#0c0e12] text-[#f4f6f8] overflow-hidden select-none antialiased"

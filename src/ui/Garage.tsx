@@ -25,6 +25,7 @@ import {
   encodeBuildCode,
   getVehicleSpec,
 } from '../core/customize';
+import { ThemeToggle } from './ThemeToggle';
 
 type GarageTab = 'rides' | 'perf' | 'body' | 'paint' | 'tags' | 'exhaust' | 'share';
 
@@ -160,15 +161,18 @@ export function Garage({ save, onUpdateSave, onPreviewRev, onClose }: GarageProp
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={onClose}
-          className="skew-accent bg-[#f5d000] hover:bg-[#ffe135] text-[#0c0e12] font-display text-sm uppercase px-5 py-2.5 cursor-pointer"
-        >
-          <span className="unskew-text inline-flex items-center gap-1.5">
-            <X className="w-4 h-4" /> Back to Streets
-          </span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <ThemeToggle />
+          <button
+            type="button"
+            onClick={onClose}
+            className="skew-accent bg-[#f5d000] hover:bg-[#ffe135] text-[#0c0e12] font-display text-sm uppercase px-5 py-2.5 cursor-pointer"
+          >
+            <span className="unskew-text inline-flex items-center gap-1.5">
+              <X className="w-4 h-4" /> Back to Streets
+            </span>
+          </button>
+        </div>
       </div>
 
       {/* Unified Bottom Dock for Garage controls (zero viewport occlusion!) */}

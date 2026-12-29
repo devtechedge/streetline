@@ -6,12 +6,22 @@ import {
   LockupVaultDef,
   RampDef,
   RoadSegment,
+  SurfaceKind,
   TrackCourse,
   Vec2,
   WorldActivity,
 } from './types';
 
 export const WORLD_HALF_SIZE = 1200; // 2400m x 2400m seamless city
+
+export interface SurfaceProfile {
+  kind: SurfaceKind;
+  gripMult: number;
+  rollingResistance: number;
+  lateralDamping: number;
+  driftBonus: number;
+  label: string;
+}
 
 export interface BayshoreWorld {
   districts: DistrictDef[];
@@ -40,6 +50,88 @@ export function getDistrictAt(x: number, z: number): DistrictDef {
   if (x > 300 && z <= 250) return DISTRICTS[3]; // Canal Bridges
   if (x < -300 && z < -120) return DISTRICTS[4]; // Hillside Switchbacks
   return DISTRICTS[0]; // Downtown Neon Loop
+}
+
+/**
+ * Deterministic procedural road surface grip, resistance, and foley profile
+ * differentiated across Bayshore's 5 districts.
+ */
+export function getSurfaceProfileAt(x: number, z: number): SurfaceProfile {
+  const district = getDistrictAt(x, z).id;
+  const patchWave = Math.sin(x * 0.021) * Math.cos(z * 0.019);
+
+  switch (district) {
+    case 'highway':
+      return {
+        kind: 'tarmac',
+        gripMult: 1.08,
+        rollingResistance: 0.2,
+        lateralDamping: 1.06,
+        driftBonus: 0.94,
+        label: 'High-Grip Tarmac',
+      };
+    case 'hills':
+      return {
+        kind: 'dust',
+        gripMult: 0.85,
+        rollingResistance: 0.27,
+        lateralDamping: 0.84,
+        driftBonus: 1.2,
+        label: 'Dusty Switchback',
+      };
+    case 'canals':
+      if (patchWave > 0.22) {
+        return {
+          kind: 'wet',
+          gripMult: 0.81,
+          rollingResistance: 0.23,
+          lateralDamping: 0.82,
+          driftBonus: 1.18,
+          label: 'Damp Canal Slick',
+        };
+      }
+      return {
+        kind: 'cobble',
+        gripMult: 0.89,
+        rollingResistance: 0.24,
+        lateralDamping: 0.9,
+        driftBonus: 1.12,
+        label: 'Canal Cobbles',
+      };
+    case 'docks':
+      return {
+        kind: patchWave > 0.35 ? 'wet' : 'concrete',
+        gripMult: patchWave > 0.35 ? 0.87 : 0.96,
+        rollingResistance: 0.25,
+        lateralDamping: 0.95,
+        driftBonus: 1.06,
+        label: patchWave > 0.35 ? 'Harbor Spray' : 'Harbor Concrete',
+      };
+    case 'downtown':
+    default: {
+      // Crosswalk / painted damp patch variance on downtown avenues
+      const nearCrosswalk =
+        Math.abs((Math.abs(x) % 140) - 70) > 58 || Math.abs((Math.abs(z) % 140) - 70) > 58;
+      if (patchWave > 0.32 || nearCrosswalk) {
+        return {
+          kind: 'wet',
+          gripMult: nearCrosswalk ? 0.92 : 0.88,
+          rollingResistance: 0.22,
+          lateralDamping: 0.94,
+          driftBonus: 1.08,
+          label: nearCrosswalk ? 'Painted Crosswalk' : 'Wet Asphalt',
+        };
+      }
+      return {
+        kind: 'tarmac',
+        gripMult: 1.02,
+        rollingResistance: 0.22,
+        lateralDamping: 1.02,
+        driftBonus: 1.0,
+        label: 'Urban Asphalt',
+      };
+    }
+  }
 }
 
 function addLoopRoads(

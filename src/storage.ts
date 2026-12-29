@@ -87,6 +87,9 @@ const saveSchema = z.object({
   settings: z.object({
     graphics: z.enum(['auto', 'low', 'medium', 'high']),
     speedUnit: z.enum(['kmh', 'mph']),
+    transmissionMode: z.enum(['auto', 'manual']).optional(),
+    shiftUpKey: z.string().optional(),
+    shiftDownKey: z.string().optional(),
     masterVolume: z.number().min(0).max(1),
     sfxVolume: z.number().min(0).max(1),
     musicVolume: z.number().min(0).max(1),
@@ -94,6 +97,11 @@ const saveSchema = z.object({
     cameraMode: z.enum(['chaseNear', 'chaseFar', 'hood', 'cinematicDrift', 'garageOrbit']),
     cloakedTags: z.boolean(),
     timeOfDay: z.enum(['day', 'sunset', 'night', 'blackout']),
+    shakeIntensity: z.number().min(0).max(1).optional(),
+    fovPunch: z.boolean().optional(),
+    colorblindSafe: z.boolean().optional(),
+    bloomEnabled: z.boolean().optional(),
+    minimalHud: z.boolean().optional(),
   }),
 });
 

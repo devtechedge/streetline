@@ -14,6 +14,8 @@ import {
   Zap,
   Crosshair,
   Flame,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 import { HudSnapshot, InputState } from '../core/types';
 import { BayshoreWorld } from '../core/world';
@@ -25,6 +27,7 @@ interface HudProps {
   onCycleCamera: () => void;
   onToggleCloaked: () => void;
   onToggleSpeedUnit: () => void;
+  onToggleMinimalHud: () => void;
   onOpenMap: () => void;
   onTogglePause: () => void;
   onResetCar: () => void;
@@ -39,6 +42,7 @@ export function Hud({
   onCycleCamera,
   onToggleCloaked,
   onToggleSpeedUnit,
+  onToggleMinimalHud,
   onOpenMap,
   onTogglePause,
   onResetCar,
@@ -159,6 +163,24 @@ export function Hud({
         ctx.beginPath();
         ctx.arc(bx, bz, 5, 0, Math.PI * 2);
         ctx.fill();
+      } else if (b.kind === 'speedTrap') {
+        ctx.fillStyle = hud.colorblindSafe ? '#fbbf24' : '#f59e0b';
+        ctx.beginPath();
+        ctx.moveTo(bx, bz - 4);
+        ctx.lineTo(bx + 4, bz);
+        ctx.lineTo(bx, bz + 4);
+        ctx.lineTo(bx - 4, bz);
+        ctx.closePath();
+        ctx.fill();
+      } else if (b.kind === 'driftZone') {
+        ctx.strokeStyle = hud.colorblindSafe ? '#e879f9' : '#ff2e93';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(bx, bz, 3.8, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (b.kind === 'billboard' || b.kind === 'crate') {
+        ctx.fillStyle = b.kind === 'billboard' ? 'rgba(245,208,0,0.8)' : 'rgba(56,189,248,0.8)';
+        ctx.fillRect(bx - 1.5, bz - 1.5, 3, 3);
       }
     }
 
@@ -182,27 +204,57 @@ export function Hud({
   const speedVal = hud.speedUnit === 'mph' ? hud.speedMph : hud.speedKmh;
   const hpPct = Math.max(0, Math.min(100, (hud.hp / Math.max(1, hud.maxHp)) * 100));
   const ev = hud.activeEvent;
+  const cb = hud.colorblindSafe;
+  const dangerHex = cb ? '#f97316' : '#ff1f5a';
+  const okHex = cb ? '#38bdf8' : '#10b981';
+  const accentHex = cb ? '#fbbf24' : '#f5d000';
+  const coolHex = cb ? '#c084fc' : '#00f0ff';
+  const highSpeedRatio = Math.max(0, Math.min(1, (hud.speedMph - 72) / 95));
+  const speedLineOpacity = hud.burstActiveTier > 0 ? Math.max(highSpeedRatio, 0.42) : highSpeedRatio * 0.45;
+  const minimal = hud.minimalHud;
 
   return (
     <div className="fixed inset-0 z-10 pointer-events-none select-none overflow-hidden">
+      {/* Subtle radial speed-lines overlay at high speed / burst */}
+      {!minimal && speedLineOpacity > 0.04 && (
+        <div
+          className="fixed inset-0 pointer-events-none transition-opacity duration-150"
+          style={{
+            opacity: speedLineOpacity,
+            background: `repeating-conic-gradient(from 0deg at 50% 50%, rgba(255,255,255,0) 0deg, rgba(255,255,255,0) 6deg, ${hud.burstActiveTier > 0 ? 'rgba(0,240,255,0.28)' : 'rgba(255,255,255,0.16)'} 6.6deg, rgba(255,255,255,0) 7.4deg)`,
+            WebkitMaskImage: 'radial-gradient(circle at 50% 50%, transparent 46%, black 92%)',
+            maskImage: 'radial-gradient(circle at 50% 50%, transparent 46%, black 92%)',
+          }}
+        />
+      )}
+
+      {/* Subtle corner photo-frame brackets in Minimal HUD mode */}
+      {minimal && (
+        <>
+          <div className="fixed top-4 left-4 w-6 h-6 border-t-2 border-l-2 border-white/35 pointer-events-none" />
+          <div className="fixed bottom-4 left-4 w-6 h-6 border-b-2 border-l-2 border-white/35 pointer-events-none" />
+          <div className="fixed bottom-4 right-4 w-6 h-6 border-b-2 border-r-2 border-white/35 pointer-events-none" />
+        </>
+      )}
+
       {/* Big dramatic 3-2-1 race start countdown overlay positioned cleanly above car roof */}
-      {ev?.countdownSec !== undefined && ev.countdownSec > 0.05 && (
+      {!minimal && ev?.countdownSec !== undefined && ev.countdownSec > 0.05 && (
         <div className="absolute inset-0 flex items-center justify-center">
           <div className="-mt-36 flex flex-col items-center">
             <div className="text-7xl md:text-8xl font-black italic tracking-tighter text-[#f5d000] drop-shadow-[0_4px_24px_rgba(245,208,0,0.65)]">
               {Math.ceil(ev.countdownSec)}
             </div>
             <div className="mt-1 px-3 py-0.5 bg-black/75 text-[11px] font-bold tracking-[0.26em] uppercase text-white">
-              {ev.mode === 'dragRace' ? 'HOLD THROTTLE IN GREEN' : 'GET READY'}
+              {ev.mode === 'dragRace' ? 'HOLD THROTTLE IN TARGET ZONE' : 'GET READY'}
             </div>
           </div>
         </div>
       )}
 
       {/* Next checkpoint distance badge */}
-      {ev?.nextCheckpointDist !== undefined && (ev.countdownSec ?? 0) <= 0.05 && (
+      {!minimal && ev?.nextCheckpointDist !== undefined && (ev.countdownSec ?? 0) <= 0.05 && (
         <div className="absolute top-16 left-1/2 -translate-x-1/2 px-3 py-1 bg-black/65 border-b-2 border-[#f5d000] flex items-center gap-2 text-xs font-extrabold tracking-widest uppercase">
-          <span className="text-[#f5d000]">NEXT</span>
+          <span style={{ color: accentHex }}>NEXT</span>
           <span className="text-white tabular-nums">{ev.nextCheckpointDist}m</span>
         </div>
       )}
@@ -217,12 +269,14 @@ export function Hud({
         />
       )}
 
-      {/* Critical low HP red peripheral vignette */}
-      {hpPct < 30 && (
+      {/* Critical low HP peripheral vignette */}
+      {!minimal && hpPct < 30 && (
         <div
           className="fixed inset-0 pointer-events-none"
           style={{
-            boxShadow: `inset 0 0 110px rgba(255, 31, 90, ${(30 - hpPct) / 45})`,
+            boxShadow: cb
+              ? `inset 0 0 110px rgba(249, 115, 22, ${(30 - hpPct) / 45})`
+              : `inset 0 0 110px rgba(255, 31, 90, ${(30 - hpPct) / 45})`,
           }}
         />
       )}
@@ -235,24 +289,26 @@ export function Hud({
       )}
 
       {/* Subtle top-left corner readability scrim for bright downtown facades */}
-      <div
-        className="fixed top-0 left-0 w-[340px] h-[140px] pointer-events-none"
-        style={{ background: 'radial-gradient(ellipse at top left, rgba(8,10,15,0.62) 0%, rgba(8,10,15,0) 72%)' }}
-      />
+      {!minimal && (
+        <div
+          className="fixed top-0 left-0 w-[340px] h-[140px] pointer-events-none"
+          style={{ background: 'radial-gradient(ellipse at top left, rgba(8,10,15,0.62) 0%, rgba(8,10,15,0) 72%)' }}
+        />
+      )}
       {/* TOP LEFT: Heat 1-5, Cash, District & Pursuit Bar */}
+      {!minimal && (
       <div className="fixed top-4 left-4 flex flex-col gap-1.5 max-w-[290px]">
         <div className="flex items-center gap-3 font-telemetry hud-text-stroke">
           <div className="flex items-center gap-1" aria-label={`Heat level ${hud.heat}`}>
             {[1, 2, 3, 4, 5].map((lvl) => (
               <Flame
                 key={lvl}
-                className={`w-4 h-4 ${
+                className={`w-4 h-4 ${lvl <= hud.heat ? '' : 'text-white/25'}`}
+                style={
                   lvl <= hud.heat
-                    ? lvl >= 4
-                      ? 'text-[#ff1f5a] fill-[#ff1f5a]'
-                      : 'text-[#f5d000] fill-[#f5d000]'
-                    : 'text-white/25'
-                }`}
+                    ? { color: lvl >= 4 ? dangerHex : accentHex, fill: lvl >= 4 ? dangerHex : accentHex }
+                    : undefined
+                }
               />
             ))}
           </div>
@@ -262,11 +318,11 @@ export function Hud({
         </div>
 
         <div className="flex items-baseline gap-3 font-telemetry hud-text-stroke">
-          <span className="text-base font-bold text-[#10b981]">
+          <span className="text-base font-bold" style={{ color: okHex }}>
             ${hud.bankedCash.toLocaleString()}
           </span>
           {hud.unbankedCash > 0 && (
-            <span className="text-xs font-bold text-[#f5d000]">
+            <span className="text-xs font-bold" style={{ color: accentHex }}>
               +${hud.unbankedCash.toLocaleString()} AT RISK
             </span>
           )}
@@ -278,34 +334,35 @@ export function Hud({
 
         {/* Pursuit / Cooldown / Bust progress bars */}
         {hud.pursuitFsm === 'pursuit' && (
-          <div className="bg-black/75 border border-[#ff1f5a]/70 px-2.5 py-1.5 text-[10px] font-telemetry uppercase">
-            <div className="flex justify-between text-[#ff1f5a] font-bold mb-1">
+          <div className="bg-black/75 border px-2.5 py-1.5 text-[10px] font-telemetry uppercase" style={{ borderColor: `${dangerHex}b3` }}>
+            <div className="flex justify-between font-bold mb-1" style={{ color: dangerHex }}>
               <span>{hud.chopperSpot ? 'CHOPPER LOCK' : 'IN PURSUIT'}</span>
               {hud.bustProgress > 0 && <span>BUSTING {Math.round(hud.bustProgress * 100)}%</span>}
             </div>
             <div className="h-1.5 bg-white/15 w-full overflow-hidden">
               <div
-                className="h-full bg-[#ff1f5a]"
-                style={{ width: `${Math.max(10, hud.bustProgress * 100)}%` }}
+                className="h-full"
+                style={{ width: `${Math.max(10, hud.bustProgress * 100)}%`, backgroundColor: dangerHex }}
               />
             </div>
           </div>
         )}
         {hud.pursuitFsm === 'cooldown' && (
-          <div className="bg-black/75 border border-[#00f0ff]/70 px-2.5 py-1.5 text-[10px] font-telemetry uppercase">
-            <div className="text-[#00f0ff] font-bold mb-1">COOLDOWN · ESCAPING</div>
+          <div className="bg-black/75 border px-2.5 py-1.5 text-[10px] font-telemetry uppercase" style={{ borderColor: `${coolHex}b3` }}>
+            <div className="font-bold mb-1" style={{ color: coolHex }}>COOLDOWN · ESCAPING</div>
             <div className="h-1.5 bg-white/15 w-full overflow-hidden">
               <div
-                className="h-full bg-[#00f0ff]"
-                style={{ width: `${hud.cooldownProgress * 100}%` }}
+                className="h-full"
+                style={{ width: `${hud.cooldownProgress * 100}%`, backgroundColor: coolHex }}
               />
             </div>
           </div>
         )}
       </div>
+      )}
 
       {/* TOP CENTER: Active Event Objective Strip */}
-      {ev && (
+      {!minimal && ev && (
         <div className="fixed top-4 left-1/2 -translate-x-1/2 hud-panel px-4 py-2 text-center min-w-[230px]">
           <div className="flex items-center justify-center gap-3 font-telemetry text-[11px] text-slate-300">
             <span className="font-display text-white uppercase tracking-wide">{ev.title}</span>
@@ -344,7 +401,7 @@ export function Hud({
       )}
 
       {/* Drag Race RPM Launch Green-Zone Bar */}
-      {ev?.mode === 'dragRace' && ev.dragRpmZone && (
+      {!minimal && ev?.mode === 'dragRace' && ev.dragRpmZone && (
         <div className="fixed bottom-28 left-1/2 -translate-x-1/2 w-[300px] hud-panel p-2.5">
           <div className="flex justify-between text-[10px] font-telemetry text-slate-300 mb-1">
             <span>GEAR {hud.gear} · {Math.round(ev.dragDistance ?? 0)}/{Math.round(ev.dragTotalDistance ?? 402)}m</span>
@@ -352,15 +409,16 @@ export function Hud({
           </div>
           <div className="relative h-4 bg-white/10 overflow-hidden">
             <div
-              className="absolute top-0 bottom-0 bg-[#10b981]/55"
+              className="absolute top-0 bottom-0 opacity-65"
               style={{
                 left: `${ev.dragRpmZone[0] * 100}%`,
                 width: `${(ev.dragRpmZone[1] - ev.dragRpmZone[0]) * 100}%`,
+                backgroundColor: okHex,
               }}
             />
             <div
-              className="absolute top-0 bottom-0 w-1.5 bg-[#f5d000]"
-              style={{ left: `${Math.min(98, hud.rpm * 100)}%` }}
+              className="absolute top-0 bottom-0 w-1.5"
+              style={{ left: `${Math.min(98, hud.rpm * 100)}%`, backgroundColor: accentHex }}
             />
           </div>
         </div>
@@ -368,6 +426,21 @@ export function Hud({
 
       {/* TOP RIGHT: Compact Icon Utility Controls */}
       <div className="fixed top-4 right-4 flex items-center gap-1.5 pointer-events-auto">
+        <button
+          type="button"
+          tabIndex={-1}
+          onClick={(e) => {
+            onToggleMinimalHud();
+            e.currentTarget.blur();
+          }}
+          aria-label={minimal ? 'Show Full HUD' : 'Toggle Minimal HUD'}
+          title={minimal ? 'Show Full HUD [H]' : 'Minimal / Photo HUD [H]'}
+          className={`w-9 h-9 hud-panel flex items-center justify-center cursor-pointer ${
+            minimal ? 'text-[#f5d000]' : 'text-white hover:text-[#f5d000]'
+          }`}
+        >
+          {minimal ? <Maximize2 className="w-4 h-4" /> : <Minimize2 className="w-4 h-4" />}
+        </button>
         <button
           type="button"
           tabIndex={-1}
@@ -449,6 +522,7 @@ export function Hud({
       </div>
 
       {/* Combo Popups (upper mid-left to keep center clear!) */}
+      {!minimal && (
       <div className="fixed top-36 left-4 flex flex-col gap-1.5 pointer-events-none">
         {hud.popups.map((p) => (
           <div
@@ -462,9 +536,10 @@ export function Hud({
           </div>
         ))}
       </div>
+      )}
 
       {/* Proximity Safehouse Quick Entry */}
-      {hud.nearSafehouse && (
+      {!minimal && hud.nearSafehouse && (
         <div className="fixed bottom-48 left-1/2 -translate-x-1/2 pointer-events-auto">
           <button
             type="button"
@@ -477,6 +552,7 @@ export function Hud({
       )}
 
       {/* BOTTOM LEFT: Tactical Minimap + Health + Pursuit Tech [1/2/3] */}
+      {!minimal && (
       <div className="fixed bottom-4 left-4 flex flex-col gap-2">
         <div className="flex items-end gap-2">
           <canvas
@@ -493,6 +569,10 @@ export function Hud({
               { slot: hud.tech[2], key: '3', icon: Shield, name: 'ESF' },
             ].map(({ slot, key, icon: Icon, name }) => {
               const ready = slot.cooldown <= 0;
+              const pct = ready ? 1 : Math.max(0, Math.min(1, 1 - slot.cooldown / Math.max(0.01, slot.maxCooldown)));
+              const r = 17;
+              const circ = 2 * Math.PI * r;
+              const dashOffset = circ * (1 - pct);
               return (
                 <button
                   key={name}
@@ -508,12 +588,27 @@ export function Hud({
                     })
                   }
                   aria-label={`Activate ${name}`}
-                  className={`hud-panel w-11 h-9 flex flex-col items-center justify-center text-[9px] font-telemetry cursor-pointer ${
-                    ready ? 'text-[#00f0ff]' : 'text-slate-500'
+                  className={`relative hud-panel w-11 h-10 flex flex-col items-center justify-center text-[9px] font-telemetry cursor-pointer overflow-hidden ${
+                    ready ? '' : 'text-slate-500'
                   }`}
+                  style={ready ? { color: coolHex } : undefined}
                 >
-                  <Icon className="w-3.5 h-3.5" />
-                  <span>{ready ? `[${key}]` : `${Math.ceil(slot.cooldown)}s`}</span>
+                  <svg className="absolute inset-0 w-full h-full -rotate-90 pointer-events-none" viewBox="0 0 44 40">
+                    <circle cx="22" cy="20" r={r} fill="none" stroke="rgba(255,255,255,0.12)" strokeWidth="2" />
+                    <circle
+                      cx="22"
+                      cy="20"
+                      r={r}
+                      fill="none"
+                      stroke={ready ? coolHex : accentHex}
+                      strokeWidth="2"
+                      strokeDasharray={circ}
+                      strokeDashoffset={dashOffset}
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                  <Icon className="w-3.5 h-3.5 relative z-10" />
+                  <span className="relative z-10 leading-none">{ready ? `[${key}]` : `${Math.ceil(slot.cooldown)}s`}</span>
                 </button>
               );
             })}
@@ -521,26 +616,40 @@ export function Hud({
         </div>
         <div className="w-[156px]">
           <div className="flex justify-between text-[10px] font-telemetry hud-text-stroke mb-0.5">
-            <span className={hud.punctured ? 'text-[#ff1f5a] font-bold' : 'text-slate-300'}>
+            <span style={hud.punctured ? { color: dangerHex, fontWeight: 700 } : undefined} className={hud.punctured ? '' : 'text-slate-300'}>
               {hud.punctured ? 'TIRES FLAT' : hud.esfActive ? 'ESF ACTIVE' : 'CHASSIS'}
             </span>
             <span className="text-white">{hud.hp}/{hud.maxHp}</span>
           </div>
           <div className="h-1.5 bg-black/70 border border-white/15 overflow-hidden">
             <div
-              className={`h-full ${hpPct < 35 ? 'bg-[#ff1f5a]' : 'bg-[#10b981]'}`}
-              style={{ width: `${hpPct}%` }}
+              className="h-full"
+              style={{ width: `${hpPct}%`, backgroundColor: hpPct < 35 ? dangerHex : okHex }}
             />
           </div>
         </div>
       </div>
+      )}
+
+      {/* Subtle bottom-right corner readability scrim for bright sunset road specular */}
+      {!minimal && (
+        <div
+          className="fixed bottom-0 right-0 w-[320px] h-[180px] pointer-events-none"
+          style={{ background: 'radial-gradient(ellipse at bottom right, rgba(8,10,15,0.68) 0%, rgba(8,10,15,0) 74%)' }}
+        />
+      )}
 
       {/* BOTTOM RIGHT: Speedometer, Gear, Tach & Dual Nitrous / 3-Tier Burst */}
-      <div className="fixed bottom-4 right-4 flex flex-col items-end gap-1.5">
+      <div className={`fixed bottom-4 right-4 flex flex-col items-end gap-1.5 ${minimal ? 'opacity-85' : ''}`}>
         <div className="flex items-baseline gap-2 hud-text-stroke">
-          <span className="font-display italic text-2xl text-[#f5d000]">
-            {hud.gear === 0 ? 'R' : hud.gear}
-          </span>
+          <div className="flex flex-col items-end leading-none">
+            <span className="text-[9px] font-telemetry uppercase text-slate-300 tracking-wider">
+              {hud.transmissionMode === 'manual' ? 'M' : 'A'} · {hud.surfaceKind}
+            </span>
+            <span className="font-display italic text-2xl" style={{ color: accentHex }}>
+              {hud.gear === 0 ? 'R' : hud.gear}
+            </span>
+          </div>
           <span className="font-display italic text-5xl leading-none text-white font-telemetry">
             {speedVal}
           </span>
@@ -557,55 +666,60 @@ export function Hud({
           </button>
         </div>
 
-        {/* Tachometer Bar */}
-        <div className="w-48 h-2 bg-black/75 border border-white/15 overflow-hidden skew-accent">
-          <div
-            className={`h-full ${hud.rpm > 0.88 ? 'bg-[#ff1f5a]' : 'bg-white'}`}
-            style={{ width: `${Math.min(100, hud.rpm * 100)}%` }}
-          />
-        </div>
+        {!minimal && (
+          <>
+            {/* Tachometer Bar */}
+            <div className="w-48 h-2 bg-black/75 border border-white/15 overflow-hidden skew-accent">
+              <div
+                className="h-full"
+                style={{ width: `${Math.min(100, hud.rpm * 100)}%`, backgroundColor: hud.rpm > 0.88 ? dangerHex : '#ffffff' }}
+              />
+            </div>
 
-        {/* 3-Tier Burst Nitrous [E] */}
-        <div className="w-48 flex flex-col gap-0.5">
-          <div className="flex justify-between text-[10px] font-telemetry hud-text-stroke">
-            <span className="text-[#f5d000]">BURST [E]</span>
-            <span
-              className={
-                hud.burstTier === 3
-                  ? 'text-[#00f0ff] font-bold'
-                  : hud.burstTier === 2
-                    ? 'text-[#ff5f00] font-bold'
-                    : hud.burstTier === 1
-                      ? 'text-[#f5d000] font-bold'
-                      : 'text-slate-400'
-              }
-            >
-              {hud.burstTier > 0 ? `TIER ${hud.burstTier} READY` : `${Math.round(hud.burstCharge)}%`}
-            </span>
-          </div>
-          <div className="grid grid-cols-3 gap-1 h-2.5 skew-accent">
-            {[0, 1, 2].map((seg) => {
-              const fill = Math.max(0, Math.min(100, hud.burstCharge - seg * 100));
-              const col = seg === 2 ? '#00f0ff' : seg === 1 ? '#ff5f00' : '#f5d000';
-              return (
-                <div key={seg} className="bg-black/75 border border-white/15 overflow-hidden">
-                  <div className="h-full" style={{ width: `${fill}%`, backgroundColor: col }} />
-                </div>
-              );
-            })}
-          </div>
-        </div>
+            {/* 3-Tier Burst Nitrous [E] */}
+            <div className="w-48 flex flex-col gap-0.5">
+              <div className="flex justify-between text-[10px] font-telemetry hud-text-stroke">
+                <span style={{ color: accentHex }}>BURST [E]</span>
+                <span
+                  className={hud.burstTier > 0 ? 'font-bold' : 'text-slate-400'}
+                  style={
+                    hud.burstTier === 3
+                      ? { color: coolHex }
+                      : hud.burstTier === 2
+                        ? { color: '#ff5f00' }
+                        : hud.burstTier === 1
+                          ? { color: accentHex }
+                          : undefined
+                  }
+                >
+                  {hud.burstTier > 0 ? `TIER ${hud.burstTier} READY` : `${Math.round(hud.burstCharge)}%`}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1 h-2.5 skew-accent">
+                {[0, 1, 2].map((seg) => {
+                  const fill = Math.max(0, Math.min(100, hud.burstCharge - seg * 100));
+                  const col = seg === 2 ? coolHex : seg === 1 ? '#ff5f00' : accentHex;
+                  return (
+                    <div key={seg} className="bg-black/75 border border-white/15 overflow-hidden">
+                      <div className="h-full" style={{ width: `${fill}%`, backgroundColor: col }} />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
 
-        {/* Standard Nitrous [Shift] */}
-        <div className="w-48">
-          <div className="flex justify-between text-[10px] font-telemetry hud-text-stroke mb-0.5">
-            <span className="text-[#00f0ff]">NITROUS [SHIFT]</span>
-            <span className="text-slate-300">{hud.nitrous}%</span>
-          </div>
-          <div className="h-2 bg-black/75 border border-white/15 overflow-hidden skew-accent">
-            <div className="h-full bg-[#00f0ff]" style={{ width: `${hud.nitrous}%` }} />
-          </div>
-        </div>
+            {/* Standard Nitrous [Shift] */}
+            <div className="w-48">
+              <div className="flex justify-between text-[10px] font-telemetry hud-text-stroke mb-0.5">
+                <span style={{ color: coolHex }}>NITROUS [SHIFT]</span>
+                <span className="text-slate-300">{hud.nitrous}%</span>
+              </div>
+              <div className="h-2 bg-black/75 border border-white/15 overflow-hidden skew-accent">
+                <div className="h-full" style={{ width: `${hud.nitrous}%`, backgroundColor: coolHex }} />
+              </div>
+            </div>
+          </>
+        )}
       </div>
 
       {/* Responsive On-Screen Touch Controls (visible on small touch screens) */}

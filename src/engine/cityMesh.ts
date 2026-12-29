@@ -43,6 +43,8 @@ export interface CityMeshBundle {
   lockdownDome: THREE.Mesh;
   spikePool: THREE.Group;
   roadblockPool: THREE.Group;
+  telegraphPool: THREE.Group;
+  chopperSpotlight: THREE.Group;
   setTimeOfDay: (tod: TimeOfDay) => void;
   updateWater: (time: number) => void;
 }
@@ -866,7 +868,35 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
     blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
-  group.add(new THREE.Points(moteGeo, moteMat));
+  const mistPoints = new THREE.Points(moteGeo, moteMat);
+  group.add(mistPoints);
+
+  // Subtle glowing street vending kiosks along downtown sidewalks
+  const kioskScreenMats: THREE.MeshStandardMaterial[] = [];
+  const kioskColors = ['#38bdf8', '#f43f5e', '#10b981', '#f59e0b'];
+  for (let z = -220; z <= 220; z += 92) {
+    if (Math.abs(z) % 148 < 36) continue;
+    const kx = z % 184 === 0 ? -24.2 : 24.2;
+    const kGroup = new THREE.Group();
+    const kBody = new THREE.Mesh(new THREE.BoxGeometry(1.15, 2.25, 0.92), darkMetalMat);
+    kBody.position.y = 1.12;
+    kGroup.add(kBody);
+    const kCol = kioskColors[Math.abs(Math.floor(z / 92)) % kioskColors.length];
+    const kMat = new THREE.MeshStandardMaterial({
+      color: kCol,
+      emissive: kCol,
+      emissiveIntensity: 1.45,
+      roughness: 0.2,
+      toneMapped: false,
+    });
+    kioskScreenMats.push(kMat);
+    const kScreen = new THREE.Mesh(new THREE.PlaneGeometry(0.86, 1.35), kMat);
+    kScreen.position.set(kx < 0 ? 0.47 : -0.47, 1.32, 0);
+    kScreen.rotation.y = kx < 0 ? Math.PI / 2 : -Math.PI / 2;
+    kGroup.add(kScreen);
+    kGroup.position.set(kx, 0.12, z + 6);
+    group.add(kGroup);
+  }
 
   // Curbside parked realistic SCULPTED sedans (zero stacked Lego boxes!)
   const parkedColors = ['#1f2937', '#334155', '#475569', '#0f172a', '#64748b', '#450a0a', '#172554'];
@@ -1178,7 +1208,39 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
 
   const spikePool = new THREE.Group();
   const roadblockPool = new THREE.Group();
-  group.add(spikePool, roadblockPool);
+  const telegraphPool = new THREE.Group();
+  group.add(spikePool, roadblockPool, telegraphPool);
+
+  // Sweeping police helicopter spotlight beam & bright ground disc (Heat 5 escalation)
+  const chopperSpotlight = new THREE.Group();
+  const spotDisc = new THREE.Mesh(
+    new THREE.CircleGeometry(11.5, 32),
+    new THREE.MeshBasicMaterial({
+      color: '#e6f4ff',
+      map: lightPoolTex,
+      transparent: true,
+      opacity: 0.52,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    })
+  );
+  spotDisc.rotation.x = -Math.PI / 2;
+  spotDisc.position.y = 0.09;
+  const spotCone = new THREE.Mesh(
+    new THREE.ConeGeometry(11.5, 62, 24, 1, true),
+    new THREE.MeshBasicMaterial({
+      color: '#d4ecff',
+      transparent: true,
+      opacity: 0.12,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    })
+  );
+  spotCone.position.y = 31;
+  chopperSpotlight.add(spotDisc, spotCone);
+  chopperSpotlight.visible = false;
+  group.add(chopperSpotlight);
 
   const setTimeOfDay = (tod: TimeOfDay) => {
     const isDay = tod === 'day';
@@ -1186,6 +1248,11 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
     const emInt = isDay ? 0.14 : isBlackout ? 0.45 : tod === 'night' ? 1.5 : 1.05;
     for (const m of buildingMats) {
       m.emissiveIntensity = emInt;
+    }
+    const kioskInt = isDay ? 0.28 : isBlackout ? 0.72 : tod === 'night' ? 1.85 : 1.35;
+    for (const km of kioskScreenMats) {
+      km.userData.baseEmissive = kioskInt;
+      km.emissiveIntensity = kioskInt;
     }
     lobbyMat.emissiveIntensity = isDay ? 0.1 : isBlackout ? 0.3 : tod === 'night' ? 1.25 : 0.92;
     lampPoolsMat.opacity = isDay ? 0.0 : isBlackout ? 0.16 : tod === 'night' ? 0.42 : 0.28;
@@ -1217,6 +1284,13 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
 
   const updateWater = (time: number) => {
     waterMat.uniforms.uTime.value = time;
+    mistPoints.position.y = Math.sin(time * 0.35) * 0.65;
+    mistPoints.position.x = Math.sin(time * 0.18) * 1.4;
+    // Gentle neon shimmer on street vending kiosks
+    for (let i = 0; i < kioskScreenMats.length; i++) {
+      const base = (kioskScreenMats[i].userData.baseEmissive as number | undefined) ?? 1.35;
+      kioskScreenMats[i].emissiveIntensity = base * (0.9 + 0.14 * Math.sin(time * 2.2 + i * 1.7));
+    }
   };
 
   return {
@@ -1236,6 +1310,8 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
     lockdownDome,
     spikePool,
     roadblockPool,
+    telegraphPool,
+    chopperSpotlight,
     setTimeOfDay,
     updateWater,
   };

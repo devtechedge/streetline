@@ -10,8 +10,8 @@ import {
   getVehicleSpec,
 } from './customize';
 import { addBurstCharge, createInitialNitrousState, getBurstTier, stepNitrous } from './nitrous';
-import { createBayshoreWorld, queryGroundHeight, resolveBuildingCollision } from './world';
-import { createVehicleState, stepVehiclePhysics } from './physics';
+import { createBayshoreWorld, getSurfaceProfileAt, queryGroundHeight, resolveBuildingCollision } from './world';
+import { createVehicleState, resolveVehicleToVehicleCollision, stepVehiclePhysics } from './physics';
 import { createEmptyInput, createInitialPursuitState, heatFromScore, spawnCopUnit, stepPursuitSystem, stepRacerAi } from './ai';
 import {
   activateEsfShield,
@@ -438,4 +438,145 @@ test('gamepad bindings sanitize invalid indices and format labels', () => {
   assert.equal(clean.shiftDown, 0);
   assert.equal(formatGamepadButton(0), 'A / Cross');
   assert.equal(formatGamepadButton(18), 'BTN 18');
+});
+
+test('oriented dual-circle collision weights knockback by mass ratio', () => {
+  const rhinoSpec = getVehicleSpec('vanguard_p7');
+  const bikeSpec = getVehicleSpec('apex_r1000');
+  const heavy = createVehicleState('rhino', rhinoSpec, 0, 0, 0);
+  const bike = createVehicleState('bike', bikeSpec, 0.8, 0, 0);
+  heavy.vx = 18;
+  bike.vx = -6;
+  const heavyHpBefore = heavy.hp;
+  const bikeHpBefore = bike.hp;
+
+  const impact = resolveVehicleToVehicleCollision(heavy, bike, 1.2, 0.6, rhinoSpec, bikeSpec);
+  assert.ok(impact > 15);
+  assert.ok(bike.vx > 0, 'bike should be knocked strongly in +X direction');
+  assert.ok(Math.abs(bike.vx - -6) > Math.abs(heavy.vx - 18), 'lighter bike takes larger delta-V than heavy interceptor');
+  assert.ok(bikeHpBefore - bike.hp > heavyHpBefore - heavy.hp, 'bike takes sharper collision damage than heavy interceptor');
+});
+
+test('manual transmission holds gear, supports short-shifting, and hits rev limiter', () => {
+  const world = createBayshoreWorld();
+  const spec = getVehicleSpec('solara_sc');
+  const cust = createDefaultCustomization(spec);
+  const stats = computeEffectiveStats(spec, cust);
+  const v = createVehicleState('p', spec, 4.4, 42, 0);
+
+  const inp = createEmptyInput();
+  inp.throttle = 1;
+  // Hold throttle in 1st gear until bouncing rev limiter
+  for (let i = 0; i < 110; i++) {
+    stepVehiclePhysics(v, spec, stats, inp, world, 1 / 60, false, true, 'manual', 'street');
+  }
+  assert.equal(v.gear, 1, 'manual mode must hold 1st gear instead of auto-upshifting');
+  assert.ok(v.rpm >= 0.9, 'RPM should approach redline when holding 1st gear');
+
+  // Short-shift up manually
+  inp.shiftUpJustPressed = true;
+  const shiftedEv = stepVehiclePhysics(v, spec, stats, inp, world, 1 / 60, false, true, 'manual', 'street');
+  assert.equal(v.gear, 2);
+  assert.equal(shiftedEv.shiftedGear, true);
+  assert.ok((v.shiftClunkTimer ?? 0) > 0);
+  inp.shiftUpJustPressed = false;
+  inp.shiftDownJustPressed = true;
+  stepVehiclePhysics(v, spec, stats, inp, world, 1 / 60, false, true, 'manual', 'street');
+  assert.equal(v.gear, 1);
+});
+
+test('all 5 Bayshore districts return distinct road surface profiles', () => {
+  const highway = getSurfaceProfileAt(0, -820);
+  const hills = getSurfaceProfileAt(-420, -320);
+  const canals = getSurfaceProfileAt(520, -80);
+  const docks = getSurfaceProfileAt(420, 400);
+  const downtown = getSurfaceProfileAt(0, 0);
+
+  assert.equal(highway.kind, 'tarmac');
+  assert.ok(highway.gripMult > 1.0);
+  assert.equal(hills.kind, 'dust');
+  assert.ok(hills.driftBonus > 1.1);
+  assert.ok(canals.kind === 'cobble' || canals.kind === 'wet');
+  assert.ok(docks.kind === 'concrete' || docks.kind === 'wet');
+  assert.ok(downtown.kind === 'tarmac' || downtown.kind === 'wet');
+});
+
+test('ramp landing detects clean vs rough landing quality', () => {
+  const world = createBayshoreWorld();
+  const spec = getVehicleSpec('solara_sc');
+  const stats = computeEffectiveStats(spec, createDefaultCustomization(spec));
+  const inp = createEmptyInput();
+  inp.throttle = 1;
+
+  // Clean level touchdown after big air
+  const clean = createVehicleState('clean', spec, 4.4, 0, 0, 0.3);
+  clean.airborne = true;
+  clean.airTime = 1.1;
+  clean.vy = -22;
+  clean.pitch = 0.02;
+  clean.speed = 32;
+  clean.vz = -32;
+  const evClean = stepVehiclePhysics(clean, spec, stats, inp, world, 1 / 60, false, true);
+  assert.equal(evClean.landingQuality, 'clean');
+
+  // Rough steep nose-dive touchdown after big air
+  const rough = createVehicleState('rough', spec, 4.4, 0, 0, 0.3);
+  rough.airborne = true;
+  rough.airTime = 1.1;
+  rough.vy = -22;
+  rough.pitch = -0.35;
+  rough.speed = 32;
+  rough.vz = -32;
+  const evRough = stepVehiclePhysics(rough, spec, stats, inp, world, 1 / 60, false, true);
+  assert.equal(evRough.landingQuality, 'rough');
+});
+
+test('stepPursuitSystem patrol coordinates are deterministic for identical simTime', () => {
+  const world = createBayshoreWorld();
+  const runOnce = () => {
+    const pursuit = createInitialPursuitState();
+    const player = createVehicleState('p', getVehicleSpec('solara_sc'), 0, 0, 0);
+    const cop = spawnCopUnit('cop_1', 'cruiser', 400, 400, 0);
+    for (let i = 0; i < 40; i++) {
+      stepPursuitSystem(pursuit, [cop], player, world, [], [], 1 / 60, i + 1, false, 12.5 + i * (1 / 60));
+    }
+    return { x: cop.vehicle.x, z: cop.vehicle.z, heading: cop.vehicle.heading };
+  };
+
+  const a = runOnce();
+  const b = runOnce();
+  assert.equal(a.x, b.x);
+  assert.equal(a.z, b.z);
+  assert.equal(a.heading, b.heading);
+});
+
+test('migrateSave preserves legacy saves missing Phase 1-6 GameSettings fields', () => {
+  const legacy = {
+    version: 1,
+    bankedCash: 42000,
+    selectedVehicleId: 'solara_sc',
+    ownedVehicleIds: ['solara_sc'],
+    settings: {
+      graphics: 'medium',
+      speedUnit: 'kmh',
+      masterVolume: 0.6,
+      sfxVolume: 0.7,
+      musicVolume: 0.4,
+      muted: false,
+      cameraMode: 'chaseFar',
+      cloakedTags: true,
+      timeOfDay: 'sunset',
+    },
+  };
+  const migrated = migrateSave(legacy);
+  assert.equal(migrated.bankedCash, 42000);
+  assert.equal(migrated.settings.speedUnit, 'kmh');
+  assert.equal(migrated.settings.transmissionMode, 'auto');
+  assert.equal(migrated.settings.shiftUpKey, 'KeyQ');
+  assert.equal(migrated.settings.shiftDownKey, 'KeyZ');
+  assert.equal(migrated.settings.bloomEnabled, true);
+  assert.equal(migrated.settings.fovPunch, true);
+  assert.equal(migrated.settings.colorblindSafe, false);
+  assert.equal(migrated.settings.minimalHud, false);
+  assert.equal(migrated.settings.shakeIntensity, 1);
 });

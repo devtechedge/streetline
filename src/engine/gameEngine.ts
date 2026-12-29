@@ -149,6 +149,10 @@ export class StreetlineGameEngine {
   private gamepadBurstWasPressed = false;
   private gamepadShiftUpWasPressed = false;
   private gamepadShiftDownWasPressed = false;
+  private lastSkidIntensity = 0;
+  private lastTelegraphChirpTime = -10;
+  private activeTelegraphs: Array<{ x: number; z: number; color: string }> = [];
+  private chopperSweepPos = { x: 0, z: 0 };
 
   constructor(container: HTMLElement, initialSave: SaveDataV1, callbacks: EngineCallbacks) {
     this.save = initialSave;
@@ -178,6 +182,10 @@ export class StreetlineGameEngine {
     // Spawn player cleanly in the right boulevard lane facing north toward skyline vista
     const spec = getVehicleSpec(initialSave.selectedVehicleId);
     const cust = initialSave.customizations[spec.id] ?? createDefaultCustomization(spec);
+    this.audio.setVehicleArchetype(spec.archetype);
+    this.renderer.setBloomEnabled(initialSave.settings.bloomEnabled ?? true);
+    this.renderer.setShakeIntensity(initialSave.settings.shakeIntensity ?? 1.0);
+    this.renderer.setFovPunchEnabled(initialSave.settings.fovPunch ?? true);
     this.player = createVehicleState('player', spec, 4.4, 42, 0, 0);
     this.playerMesh = buildVehicleMesh(spec, cust, { maxAnisotropy: this.renderer.maxAnisotropy });
     this.renderer.scene.add(this.playerMesh.group);
@@ -234,13 +242,17 @@ export class StreetlineGameEngine {
       e.preventDefault();
     }
     if (!this.keys.has(k)) {
+      const shiftUpKey = this.save.settings.shiftUpKey || 'KeyQ';
+      const shiftDownKey = this.save.settings.shiftDownKey || 'KeyZ';
       if (k === 'KeyE') this.edgeBurst = true;
-      if (k === 'KeyF' || k === 'KeyQ') this.edgeShiftUp = true;
+      if (k === shiftUpKey || (this.dragRace && k === 'KeyF')) this.edgeShiftUp = true;
+      if (k === shiftDownKey) this.edgeShiftDown = true;
       if (k === 'KeyR' && this.phase === 'playing') this.edgeReset = true;
       if (k === 'Digit1') this.edgeSpike = true;
       if (k === 'Digit2') this.edgeEmp = true;
       if (k === 'Digit3') this.edgeEsf = true;
       if (k === 'KeyC' && this.phase === 'playing') this.cycleCamera();
+      if (k === 'KeyH' && this.phase === 'playing') this.toggleMinimalHud();
       if (k === 'KeyM' && (this.phase === 'playing' || this.phase === 'map')) {
         this.callbacks.onOpenMap();
       }
@@ -260,6 +272,7 @@ export class StreetlineGameEngine {
     this.touchInput = { ...this.touchInput, ...patch };
     if (patch.burstJustPressed) this.edgeBurst = true;
     if (patch.shiftUpJustPressed) this.edgeShiftUp = true;
+    if (patch.shiftDownJustPressed) this.edgeShiftDown = true;
     if (patch.resetJustPressed) this.edgeReset = true;
     if (patch.techJustPressed?.spikeStrip) this.edgeSpike = true;
     if (patch.techJustPressed?.emp) this.edgeEmp = true;
@@ -316,6 +329,9 @@ export class StreetlineGameEngine {
       nextSave.settings.muted
     );
     this.renderer.applyQuality(nextSave.settings.graphics);
+    this.renderer.setBloomEnabled(nextSave.settings.bloomEnabled ?? true);
+    this.renderer.setShakeIntensity(nextSave.settings.shakeIntensity ?? 1.0);
+    this.renderer.setFovPunchEnabled(nextSave.settings.fovPunch ?? true);
     if (todChanged && !(this.lockdown && this.phase === 'playing')) {
       this.renderer.setTimeOfDay(nextSave.settings.timeOfDay);
       this.city.setTimeOfDay(nextSave.settings.timeOfDay);
@@ -329,6 +345,7 @@ export class StreetlineGameEngine {
   private rebuildPlayerVehicleMesh(): void {
     const spec = getVehicleSpec(this.save.selectedVehicleId);
     const cust = this.save.customizations[spec.id] ?? createDefaultCustomization(spec);
+    this.audio.setVehicleArchetype(spec.archetype);
     const pos = { x: this.player.x, y: this.player.y, z: this.player.z, h: this.player.heading };
     this.renderer.scene.remove(this.playerMesh.group);
     this.playerMesh.wrapTexture?.dispose();
@@ -361,6 +378,12 @@ export class StreetlineGameEngine {
 
   public toggleSpeedUnit(): void {
     this.save.settings.speedUnit = this.save.settings.speedUnit === 'mph' ? 'kmh' : 'mph';
+    this.callbacks.onSaveChanged({ ...this.save });
+    this.emitHud();
+  }
+
+  public toggleMinimalHud(): void {
+    this.save.settings.minimalHud = !(this.save.settings.minimalHud ?? false);
     this.callbacks.onSaveChanged({ ...this.save });
     this.emitHud();
   }
@@ -741,8 +764,14 @@ export class StreetlineGameEngine {
       if (this.popups[i].age >= this.popups[i].ttl) this.popups.splice(i, 1);
     }
 
-    // Ambient traffic runs on title + playing
-    stepTrafficCars(this.traffic, this.world, dt);
+    // Ambient traffic runs on title + playing (reactive panic swerving near speeding player / active pursuit)
+    stepTrafficCars(
+      this.traffic,
+      this.world,
+      dt,
+      this.phase === 'playing' ? this.player : undefined,
+      this.pursuit.fsm === 'pursuit'
+    );
 
     if (this.phase !== 'playing') {
       this.audio.updateDriving(0.14, 0, false, this.getPlayerCust().exhaust, false, false, false, this.simTime);
@@ -759,10 +788,26 @@ export class StreetlineGameEngine {
     const cust = this.getPlayerCust();
     const stats = computeEffectiveStats(spec, cust);
     const driftPro = cust.upgrades.tires === 'driftPro';
+    const txMode = this.save.settings.transmissionMode ?? 'auto';
 
-    // Step player vehicle physics
-    const physEv = stepVehiclePhysics(this.player, spec, stats, input, this.world, dt, driftPro, true);
+    // Step player vehicle physics (progressive slip curve + district surface + manual transmission)
+    const physEv = stepVehiclePhysics(
+      this.player,
+      spec,
+      stats,
+      input,
+      this.world,
+      dt,
+      driftPro,
+      true,
+      txMode,
+      cust.upgrades.tires
+    );
+    this.lastSkidIntensity = physEv.skidIntensity ?? 0;
 
+    if (physEv.shiftedGear) {
+      this.audio.playShiftClunk();
+    }
     if (physEv.triggeredBurstTier !== 0 && physEv.burstLabel) {
       const bTier: 1 | 2 | 3 = physEv.triggeredBurstTier;
       this.renderer.addShake(0.32 + bTier * 0.14);
@@ -773,11 +818,25 @@ export class StreetlineGameEngine {
     if (physEv.wallImpact > 16) {
       this.renderer.addShake(Math.min(0.65, physEv.wallImpact * 0.02));
       this.audio.playCrash(Math.min(1, physEv.wallImpact / 40));
-      this.vfx.emitImpactSparks(this.player.x, this.player.y, this.player.z, 12);
-      this.hitstopTimer = 0.035;
+      if (physEv.impactDirX !== undefined && physEv.impactDirZ !== undefined) {
+        this.vfx.emitDirectionalSparks(
+          this.player.x,
+          this.player.y,
+          this.player.z,
+          physEv.impactDirX,
+          physEv.impactDirZ,
+          Math.max(14, physEv.wallImpact * 0.7),
+          14
+        );
+      } else {
+        this.vfx.emitImpactSparks(this.player.x, this.player.y, this.player.z, 12);
+      }
+      if ((physEv.hitStopSec ?? 0) > 0) this.hitstopTimer = physEv.hitStopSec ?? 0;
     }
     if (physEv.bigAirLanded > 0) {
-      this.pushPopup('BIG AIR!', `${physEv.bigAirLanded.toFixed(1)}s`, '#00f0ff');
+      const qLabel = physEv.landingQuality === 'clean' ? 'CLEAN LANDING' : physEv.landingQuality === 'rough' ? 'ROUGH LANDING' : 'BIG AIR!';
+      const qCol = physEv.landingQuality === 'clean' ? '#10b981' : physEv.landingQuality === 'rough' ? '#ff5f00' : '#00f0ff';
+      this.pushPopup(qLabel, `${physEv.bigAirLanded.toFixed(1)}s`, qCol);
       if (this.takeover) awardTakeoverPoints(this.takeover, Math.round(physEv.bigAirLanded * 1600), 1);
       if (this.linkup) recordLinkupJump(this.linkup, physEv.bigAirLanded);
     }
@@ -828,6 +887,7 @@ export class StreetlineGameEngine {
     this.stepWorldInteractions(dt, stats.burstGainMult);
 
     // Police AI & Heat 1-5 FSM (skipped in Cop role)
+    this.activeTelegraphs = [];
     if (this.hotPursuit?.role !== 'cop') {
       const pOut = stepPursuitSystem(
         this.pursuit,
@@ -838,8 +898,21 @@ export class StreetlineGameEngine {
         this.roadblocks,
         dt,
         this.seq++,
-        this.mode === 'lockdown' || this.mode === 'hotPursuit'
+        this.mode === 'lockdown' || this.mode === 'hotPursuit',
+        this.simTime
       );
+      this.chopperSweepPos.x = pOut.chopperSweepX;
+      this.chopperSweepPos.z = pOut.chopperSweepZ;
+      if (pOut.spikeTelegraph) {
+        this.activeTelegraphs.push({ x: pOut.spikeTelegraph.x, z: pOut.spikeTelegraph.z, color: '#ff1f5a' });
+      }
+      if (pOut.empTelegraph) {
+        this.activeTelegraphs.push({ x: pOut.empTelegraph.x, z: pOut.empTelegraph.z, color: '#00f0ff' });
+      }
+      if (this.activeTelegraphs.length > 0 && this.simTime - this.lastTelegraphChirpTime > 0.65) {
+        this.lastTelegraphChirpTime = this.simTime;
+        this.audio.playTelegraphChirp();
+      }
       if (pOut.evadedBonus > 0) {
         this.save.unbankedCash += pOut.evadedBonus;
         incrementContract(this.save, 'pursuitsEvaded', 1);
@@ -868,7 +941,7 @@ export class StreetlineGameEngine {
       if (this.streetRace.countdownTimer <= 0) {
         for (const r of this.streetRace.racers) {
           stepRacerAi(r, this.streetRace.course.waypoints, !this.streetRace.course.isSprint, this.player, this.world, dt);
-          resolveVehicleToVehicleCollision(this.player, r.vehicle, 1.4, 1.4);
+          resolveVehicleToVehicleCollision(this.player, r.vehicle, 1.4, 1.4, spec, getVehicleSpec(r.vehicle.specId));
         }
       }
       const srEv = stepStreetRace(this.streetRace, this.player, dt);
@@ -907,10 +980,11 @@ export class StreetlineGameEngine {
     } else if (this.hotPursuit) {
       for (const r of this.hotPursuit.racers) {
         stepRacerAi(r, this.hotPursuit.course.waypoints, false, this.player, this.world, dt);
-        const impact = resolveVehicleToVehicleCollision(this.player, r.vehicle, 1.5, 1.4);
+        const impact = resolveVehicleToVehicleCollision(this.player, r.vehicle, 1.5, 1.4, spec, getVehicleSpec(r.vehicle.specId));
         if (impact > 10 && this.hotPursuit.role === 'cop') {
           r.vehicle.hp = Math.max(0, r.vehicle.hp - impact * 0.9);
           this.pushPopup('RAM HIT!', `-${Math.round(impact * 0.9)} HP`, '#00f0ff');
+          if (impact > 22) this.hitstopTimer = 0.028;
         }
       }
       const hpEv = stepHotPursuit(this.hotPursuit, this.player, dt);
@@ -922,7 +996,7 @@ export class StreetlineGameEngine {
     } else if (this.lockdown) {
       for (const crew of this.lockdown.rivalCrews) {
         stepRacerAi(crew, this.world.extractionRoute, true, this.player, this.world, dt);
-        resolveVehicleToVehicleCollision(this.player, crew.vehicle, 1.5, 1.5);
+        resolveVehicleToVehicleCollision(this.player, crew.vehicle, 1.5, 1.5, spec, getVehicleSpec(crew.vehicle.specId));
       }
       const ldEv = stepLockdown(
         this.lockdown,
@@ -951,14 +1025,43 @@ export class StreetlineGameEngine {
       }
     }
 
-    // Vehicle collision vs cops
+    // Vehicle collision vs cops (OBB dual-circle capsule resolution with mass-weighted bike knockback)
+    let nearestCopDist = 240;
+    let nearestCopRelVel = 0;
     for (const cop of this.cops) {
       if (cop.disabledTimer > 0) continue;
-      const hit = resolveVehicleToVehicleCollision(this.player, cop.vehicle, 1.45, 1.5);
+      const cdx = this.player.x - cop.vehicle.x;
+      const cdz = this.player.z - cop.vehicle.z;
+      const cd = Math.hypot(cdx, cdz);
+      if (cd < nearestCopDist) {
+        nearestCopDist = cd;
+        if (cd > 0.1) {
+          const rvx = cop.vehicle.vx - this.player.vx;
+          const rvz = cop.vehicle.vz - this.player.vz;
+          nearestCopRelVel = (rvx * cdx + rvz * cdz) / cd;
+        }
+      }
+      const hit = resolveVehicleToVehicleCollision(
+        this.player,
+        cop.vehicle,
+        1.45,
+        1.5,
+        spec,
+        getVehicleSpec(cop.vehicle.specId)
+      );
       if (hit > 12) {
         this.renderer.addShake(Math.min(0.6, hit * 0.025));
         this.audio.playCrash(Math.min(1, hit / 35));
-        this.vfx.emitImpactSparks(this.player.x, this.player.y, this.player.z, 10);
+        this.vfx.emitDirectionalSparks(
+          (this.player.x + cop.vehicle.x) * 0.5,
+          this.player.y,
+          (this.player.z + cop.vehicle.z) * 0.5,
+          cop.vehicle.x - this.player.x,
+          cop.vehicle.z - this.player.z,
+          Math.max(14, hit * 0.75),
+          12
+        );
+        if (hit > 24) this.hitstopTimer = 0.032;
         if (this.player.esfActiveTimer > 0) {
           cop.vehicle.hp = Math.max(0, cop.vehicle.hp - 40);
           this.pushPopup('ESF RAM!', 'CRITICAL HIT', '#00f0ff');
@@ -966,7 +1069,7 @@ export class StreetlineGameEngine {
       }
     }
 
-    // Audio continuous update
+    // Audio continuous update with surface foley, canyon echo & spatial Doppler sirens
     this.audio.updateDriving(
       this.player.rpm,
       this.player.speed,
@@ -975,7 +1078,11 @@ export class StreetlineGameEngine {
       this.player.exhaustPop > 0,
       this.pursuit.fsm === 'pursuit',
       true,
-      this.simTime
+      this.simTime,
+      this.player.surfaceKind ?? 'tarmac',
+      this.player.underCover,
+      nearestCopDist,
+      nearestCopRelVel
     );
   }
 
@@ -1048,6 +1155,7 @@ export class StreetlineGameEngine {
         this.renderer.addShake(0.28);
         this.audio.playCrash(0.55);
         this.vfx.emitImpactSparks(act.x, 1.2, act.z, 18);
+        this.vfx.emitDebris(act.x, 0.8, act.z, act.kind === 'crate' ? '#ea580c' : '#38bdf8', 14);
         this.pushPopup('SMASHED!', '+$500', '#ff2e93');
         incrementContract(this.save, 'smashables', 1);
         if (this.takeover) awardTakeoverPoints(this.takeover, 1500, 1);
@@ -1077,23 +1185,40 @@ export class StreetlineGameEngine {
     // Player vehicle mesh
     this.syncBundle(this.playerMesh, this.player, true);
 
-    // Traffic meshes
+    // Traffic meshes + dynamic brake lights & turn signals
+    const blinkOn = Math.floor(this.simTime * 3.2) % 2 === 0;
     for (let i = 0; i < this.traffic.length; i++) {
       const car = this.traffic[i];
       const mesh = this.trafficMeshes[i];
       mesh.position.set(car.x, car.y, car.z);
       mesh.rotation.y = car.heading;
+      const tlMat = mesh.userData.taillightMat as THREE.MeshBasicMaterial | undefined;
+      if (tlMat) tlMat.color.set(car.isBraking ? '#ff1f3a' : '#8e1422');
+      const sigL = mesh.userData.sigL as THREE.Mesh | undefined;
+      const sigR = mesh.userData.sigR as THREE.Mesh | undefined;
+      if (sigL) sigL.visible = blinkOn && car.turnSignal === -1;
+      if (sigR) sigR.visible = blinkOn && car.turnSignal === 1;
     }
 
-    // Cop meshes
+    // Cop meshes + red/blue lightbars & ground bounce light pool
+    const isDark = this.renderer.currentTimeOfDay !== 'day';
     for (const cop of this.cops) {
       const bundle = this.copMeshes.get(cop.id);
       if (!bundle) continue;
       this.syncBundle(bundle, cop.vehicle, false);
+      const flash = Math.floor(this.simTime * 8) % 2 === 0;
       if (bundle.lightbarRed && bundle.lightbarBlue) {
-        const flash = Math.floor(this.simTime * 8) % 2 === 0;
         (bundle.lightbarRed.material as THREE.MeshStandardMaterial).emissiveIntensity = flash ? 4.2 : 0.4;
         (bundle.lightbarBlue.material as THREE.MeshStandardMaterial).emissiveIntensity = flash ? 0.4 : 4.2;
+      }
+      if (bundle.policeGlowMesh) {
+        const showGlow = isDark && (this.pursuit.fsm === 'pursuit' || this.pursuit.fsm === 'cooldown');
+        bundle.policeGlowMesh.visible = showGlow;
+        if (showGlow) {
+          const gm = bundle.policeGlowMesh.material as THREE.MeshBasicMaterial;
+          gm.color.set(flash ? '#ff1133' : '#0088ff');
+          gm.opacity = this.renderer.currentTimeOfDay === 'night' || this.renderer.currentTimeOfDay === 'blackout' ? 0.34 : 0.18;
+        }
       }
     }
 
@@ -1227,7 +1352,43 @@ export class StreetlineGameEngine {
       m.rotation.y = h.heading;
     });
 
-    // Cel-shaded Driving Effects / Tags VFX
+    // Ground telegraph ring pool for cop spike strips & EMP pre-arm
+    while (this.city.telegraphPool.children.length > this.activeTelegraphs.length) {
+      this.city.telegraphPool.remove(this.city.telegraphPool.children[0]);
+    }
+    while (this.city.telegraphPool.children.length < this.activeTelegraphs.length) {
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(2.6, 3.6, 28),
+        new THREE.MeshBasicMaterial({
+          color: '#ff1f5a',
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.72,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      ring.rotation.x = -Math.PI / 2;
+      this.city.telegraphPool.add(ring);
+    }
+    this.activeTelegraphs.forEach((tg, i) => {
+      const ring = this.city.telegraphPool.children[i] as THREE.Mesh;
+      const pulse = 1 + 0.45 * Math.sin(this.simTime * 14);
+      ring.position.set(tg.x, 0.14, tg.z);
+      ring.scale.set(pulse, pulse, 1);
+      (ring.material as THREE.MeshBasicMaterial).color.set(tg.color);
+    });
+
+    // Sweeping Heat 5 chopper spotlight
+    this.city.chopperSpotlight.visible = this.pursuit.spotterActive;
+    if (this.pursuit.spotterActive) {
+      this.city.chopperSpotlight.position.set(this.chopperSweepPos.x, 0, this.chopperSweepPos.z);
+    }
+
+    // Per-district LUT shift & VFX
+    const district = getDistrictAt(this.player.x, this.player.z);
+    this.renderer.setDistrict(district.id);
+
     const isNight =
       this.save.settings.timeOfDay === 'night' ||
       this.save.settings.timeOfDay === 'blackout' ||
@@ -1244,10 +1405,13 @@ export class StreetlineGameEngine {
       this.getPlayerCust().tagPreset,
       this.save.settings.cloakedTags,
       isNight,
-      this.renderer.camera.position
+      this.renderer.camera.position,
+      this.lastSkidIntensity,
+      this.player.surfaceKind ?? 'tarmac',
+      this.player.speed
     );
 
-    // Camera choreography
+    // Camera choreography with velocity-aligned drift look-ahead
     const activeSpec = getVehicleSpec(this.save.selectedVehicleId);
     this.renderer.updateCamera(
       this.save.settings.cameraMode,
@@ -1260,7 +1424,9 @@ export class StreetlineGameEngine {
       this.phase === 'title',
       this.phase === 'garage',
       dt,
-      { length: activeSpec.length, width: activeSpec.width, height: activeSpec.height }
+      { length: activeSpec.length, width: activeSpec.width, height: activeSpec.height },
+      this.player.vx,
+      this.player.vz
     );
   }
 
@@ -1278,17 +1444,33 @@ export class StreetlineGameEngine {
     if (bundle.esfDome) {
       bundle.esfDome.visible = v.esfActiveTimer > 0;
     }
+    if (bundle.rotorMat) {
+      const heat = Math.max(0, Math.min(1, v.brakeHeat ?? 0));
+      bundle.rotorMat.emissive.set('#ff4510');
+      bundle.rotorMat.emissiveIntensity = heat > 0.25 ? (heat - 0.25) * 3.8 : 0;
+    }
     if (isPlayer) {
       const braking = this.keys.has('KeyS') || this.keys.has('ArrowDown');
       bundle.taillightMat.emissiveIntensity = braking ? 5.2 : 2.2;
+      const showTrails = (braking || this.renderer.currentTimeOfDay !== 'day') && Math.abs(v.speed) > 18;
+      for (const st of bundle.brakeStreakMeshes) {
+        st.visible = showTrails;
+        if (showTrails) {
+          const mat = st.material as THREE.MeshBasicMaterial;
+          mat.opacity = braking ? 0.58 : 0.22;
+          st.scale.set(1, 1, Math.min(2.6, 0.7 + Math.abs(v.speed) * 0.025));
+        }
+      }
       const boosting = v.nitrous.burstActiveTimer > 0 || ((this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) && v.nitrous.standard > 2);
+      const isPopping = v.exhaustPop > 0.01;
       const isBurst = v.nitrous.burstActiveTimer > 0;
-      const flameColor = isBurst && v.nitrous.burstActiveTier === 3 ? '#38d9ff' : isBurst ? '#ff8822' : '#58a8ff';
+      const flameColor = isBurst && v.nitrous.burstActiveTier === 3 ? '#38d9ff' : isBurst ? '#ff8822' : isPopping && !boosting ? '#ff7b24' : '#58a8ff';
       for (const fl of bundle.exhaustFlames) {
-        fl.visible = boosting;
-        if (boosting) {
+        fl.visible = boosting || isPopping;
+        if (boosting || isPopping) {
           const flick = 0.72 + Math.random() * 0.65;
-          fl.scale.set(isBurst ? 1.35 : 0.9, isBurst ? 1.35 : 0.9, (isBurst ? 1.85 : 1.0) * flick);
+          const sc = isBurst ? 1.35 : isPopping && !boosting ? 0.78 : 0.9;
+          fl.scale.set(sc, sc, (isBurst ? 1.85 : isPopping && !boosting ? 0.72 : 1.0) * flick);
           (fl.material as THREE.MeshBasicMaterial).color.set(flameColor);
         }
       }
@@ -1332,6 +1514,12 @@ export class StreetlineGameEngine {
       } else if (act.kind === 'safehouse') {
         blips.push({ x: act.x, z: act.z, kind: 'safehouse' });
         if (d < act.radius + 10) nearSafehouse = act.label;
+      } else if (act.kind === 'speedTrap') {
+        blips.push({ x: act.x, z: act.z, kind: 'speedTrap' });
+      } else if (act.kind === 'driftZone') {
+        blips.push({ x: act.x, z: act.z, kind: 'driftZone' });
+      } else if ((act.kind === 'billboard' || act.kind === 'crate') && !act.smashed && d < 260) {
+        blips.push({ x: act.x, z: act.z, kind: act.kind });
       }
     }
 
@@ -1402,6 +1590,12 @@ export class StreetlineGameEngine {
       speedUnit: this.save.settings.speedUnit,
       cameraMode: this.save.settings.cameraMode,
       cloakedTags: this.save.settings.cloakedTags,
+      transmissionMode: this.save.settings.transmissionMode ?? 'auto',
+      shakeIntensity: this.save.settings.shakeIntensity ?? 1.0,
+      fovPunch: this.save.settings.fovPunch ?? true,
+      colorblindSafe: this.save.settings.colorblindSafe ?? false,
+      minimalHud: this.save.settings.minimalHud ?? false,
+      surfaceKind: this.player.surfaceKind ?? 'tarmac',
       tech: this.techSlots.map((s) => ({ ...s })),
       activeEvent: this.buildActiveEventHud(),
       popups: [...this.popups],
@@ -1450,6 +1644,7 @@ export class StreetlineGameEngine {
     }
 
     this.syncSceneTransforms(dt);
+    this.renderer.reportFrameTime(rawDt);
     this.renderer.render();
 
     this.hudEmitTimer += dt;

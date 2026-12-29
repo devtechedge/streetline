@@ -435,7 +435,7 @@ const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012345678
 function utf8ToBase64(input: string): string {
   const bytes: number[] = [];
   for (let i = 0; i < input.length; i++) {
-    let c = input.charCodeAt(i);
+    const c = input.charCodeAt(i);
     if (c < 0x80) bytes.push(c);
     else if (c < 0x800) bytes.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f));
     else {

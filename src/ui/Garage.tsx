@@ -41,11 +41,46 @@ interface GarageProps {
 export function Garage({ save, onUpdateSave, onPreviewRev, onClose }: GarageProps) {
   const [tab, setTab] = useState<GarageTab>('rides');
   const [buildInput, setBuildInput] = useState('');
-  const [shareMsg, setShareMsg] = useState('');
+  const [shareMsg, setShareMsg] = useState<{ text: string; tone: 'ok' | 'err' } | null>(null);
+  const [hoveredRideId, setHoveredRideId] = useState<string | null>(null);
+  const [hoveredUpgrade, setHoveredUpgrade] = useState<Exclude<keyof UpgradeLevels, 'tires'> | null>(null);
+  const [hoveredTires, setHoveredTires] = useState<TireCompound | null>(null);
 
   const spec = getVehicleSpec(save.selectedVehicleId);
   const cust = save.customizations[spec.id] ?? createDefaultCustomization(spec);
   const stats = computeEffectiveStats(spec, cust);
+
+  // Compute live A/B candidate stats when hovering another ride, upgrade, or tire compound
+  const candidate = (() => {
+    if (tab === 'rides' && hoveredRideId && hoveredRideId !== spec.id) {
+      const cSpec = getVehicleSpec(hoveredRideId);
+      const cCust = save.customizations[cSpec.id] ?? createDefaultCustomization(cSpec);
+      return { label: cSpec.name, stats: computeEffectiveStats(cSpec, cCust) };
+    }
+    if (tab === 'perf' && hoveredUpgrade && cust.upgrades[hoveredUpgrade] < 4) {
+      const nextCust: VehicleCustomization = {
+        ...cust,
+        upgrades: { ...cust.upgrades, [hoveredUpgrade]: cust.upgrades[hoveredUpgrade] + 1 },
+      };
+      return { label: `${hoveredUpgrade.toUpperCase()} LV${cust.upgrades[hoveredUpgrade] + 1}`, stats: computeEffectiveStats(spec, nextCust) };
+    }
+    if (tab === 'perf' && hoveredTires && hoveredTires !== cust.upgrades.tires) {
+      const nextCust: VehicleCustomization = {
+        ...cust,
+        upgrades: { ...cust.upgrades, tires: hoveredTires },
+      };
+      return { label: hoveredTires === 'driftPro' ? 'DRIFT PRO' : hoveredTires.toUpperCase(), stats: computeEffectiveStats(spec, nextCust) };
+    }
+    return null;
+  })();
+
+  const statRows = [
+    { key: 'topSpeed', label: 'SPD', cur: stats.topSpeedMps, next: candidate?.stats.topSpeedMps ?? stats.topSpeedMps, max: 115 },
+    { key: 'accel', label: 'ACC', cur: stats.accel, next: candidate?.stats.accel ?? stats.accel, max: 30 },
+    { key: 'handling', label: 'HND', cur: stats.handling, next: candidate?.stats.handling ?? stats.handling, max: 1.0 },
+    { key: 'drift', label: 'DRF', cur: stats.driftFactor, next: candidate?.stats.driftFactor ?? stats.driftFactor, max: 1.0 },
+    { key: 'brake', label: 'BRK', cur: stats.brake, next: candidate?.stats.brake ?? stats.brake, max: 45 },
+  ];
 
   const patchCust = (patch: Partial<VehicleCustomization>, rebuild = true) => {
     const next: SaveDataV1 = {
@@ -151,13 +186,59 @@ export function Garage({ save, onUpdateSave, onPreviewRev, onClose }: GarageProp
     <div className="fixed inset-0 z-30 pointer-events-none flex flex-col justify-between p-4">
       {/* Top Bar leaving center 3D turntable completely open */}
       <div className="flex items-start justify-between pointer-events-auto">
-        <div className="hud-panel px-4 py-2.5">
+        <div className="hud-panel px-4 py-2.5 min-w-[260px]">
           <div className="font-display italic text-xl uppercase text-white leading-none">
             {spec.brand} {spec.name}
           </div>
           <div className="font-telemetry text-xs text-slate-300 mt-1">
-            CLASS <span className="text-[#f5d000] font-bold">{stats.tier} {stats.pi}</span> · {spec.drivetrain} · BANK{' '}
+            CLASS{' '}
+            <span className="text-[#f5d000] font-bold">
+              {stats.tier} {stats.pi}
+              {candidate && candidate.stats.pi !== stats.pi && (
+                <span className={candidate.stats.pi > stats.pi ? 'text-[#10b981] ml-1' : 'text-[#ff1f5a] ml-1'}>
+                  ({candidate.stats.pi > stats.pi ? '+' : ''}{candidate.stats.pi - stats.pi})
+                </span>
+              )}
+            </span>{' '}
+            · {spec.drivetrain} · BANK{' '}
             <span className="text-[#10b981] font-bold">${save.bankedCash.toLocaleString()}</span>
+          </div>
+          <div className="mt-2 space-y-1">
+            {statRows.map((row) => {
+              const curPct = Math.max(4, Math.min(100, (row.cur / row.max) * 100));
+              const nextPct = Math.max(4, Math.min(100, (row.next / row.max) * 100));
+              const diff = row.next - row.cur;
+              const isGain = diff > 0.005;
+              const isLoss = diff < -0.005;
+              return (
+                <div key={row.key} className="flex items-center gap-2 text-[9px] font-telemetry">
+                  <span className="w-7 text-slate-400">{row.label}</span>
+                  <div className="relative flex-1 h-1.5 bg-white/10 overflow-hidden">
+                    <div
+                      className="absolute inset-y-0 left-0 bg-white/85"
+                      style={{ width: `${Math.min(curPct, nextPct)}%` }}
+                    />
+                    {isGain && (
+                      <div
+                        className="absolute inset-y-0 bg-[#10b981]"
+                        style={{ left: `${curPct}%`, width: `${nextPct - curPct}%` }}
+                      />
+                    )}
+                    {isLoss && (
+                      <div
+                        className="absolute inset-y-0 bg-[#ff1f5a]"
+                        style={{ left: `${nextPct}%`, width: `${curPct - nextPct}%` }}
+                      />
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+            {candidate && (
+              <div className="text-[9px] font-telemetry text-[#00f0ff] uppercase pt-0.5">
+                Comparing vs {candidate.label}
+              </div>
+            )}
           </div>
         </div>
 
@@ -211,6 +292,8 @@ export function Garage({ save, onUpdateSave, onPreviewRev, onClose }: GarageProp
                     key={v.id}
                     type="button"
                     onClick={() => buyOrSelectRide(v.id)}
+                    onMouseEnter={() => setHoveredRideId(v.id)}
+                    onMouseLeave={() => setHoveredRideId(null)}
                     className={`text-left p-2.5 border transition-colors cursor-pointer ${
                       selected
                         ? 'border-[#f5d000] bg-[#f5d000]/15'
@@ -252,6 +335,8 @@ export function Garage({ save, onUpdateSave, onPreviewRev, onClose }: GarageProp
                       key={key}
                       type="button"
                       onClick={() => buyUpgrade(key)}
+                      onMouseEnter={() => setHoveredUpgrade(key)}
+                      onMouseLeave={() => setHoveredUpgrade(null)}
                       disabled={lv >= 4 || save.bankedCash < nextCost}
                       className="flex items-center justify-between px-2.5 py-2 bg-black/45 border border-white/12 hover:border-[#f5d000] disabled:opacity-50 cursor-pointer text-left"
                     >
@@ -294,6 +379,8 @@ export function Garage({ save, onUpdateSave, onPreviewRev, onClose }: GarageProp
                           key={tr}
                           type="button"
                           onClick={() => selectTires(tr)}
+                          onMouseEnter={() => setHoveredTires(tr)}
+                          onMouseLeave={() => setHoveredTires(null)}
                           className={`py-2 text-xs font-display uppercase border cursor-pointer ${
                             active
                               ? 'border-[#f5d000] bg-[#f5d000] text-[#0c0e12]'
@@ -569,9 +656,15 @@ export function Garage({ save, onUpdateSave, onPreviewRev, onClose }: GarageProp
                   <button
                     type="button"
                     onClick={() => {
-                      navigator.clipboard?.writeText(shareCode).catch(() => undefined);
                       window.location.hash = `build=${encodeURIComponent(shareCode)}`;
-                      setShareMsg('Copied & written to URL hash!');
+                      if (navigator.clipboard?.writeText) {
+                        navigator.clipboard
+                          .writeText(shareCode)
+                          .then(() => setShareMsg({ text: 'Copied & saved to URL hash!', tone: 'ok' }))
+                          .catch(() => setShareMsg({ text: 'Saved to URL hash (clipboard blocked — copy manually)', tone: 'ok' }));
+                      } else {
+                        setShareMsg({ text: 'Saved to URL hash (copy code manually)', tone: 'ok' });
+                      }
                     }}
                     className="px-3 bg-[#f5d000] text-[#0c0e12] font-display uppercase inline-flex items-center gap-1 cursor-pointer"
                   >
@@ -594,7 +687,7 @@ export function Garage({ save, onUpdateSave, onPreviewRev, onClose }: GarageProp
                     onClick={() => {
                       const decoded = decodeBuildCode(buildInput);
                       if (!decoded) {
-                        setShareMsg('Invalid build code');
+                        setShareMsg({ text: 'Invalid build code — expected SL1:...', tone: 'err' });
                         return;
                       }
                       onUpdateSave(
@@ -610,14 +703,18 @@ export function Garage({ save, onUpdateSave, onPreviewRev, onClose }: GarageProp
                         },
                         true
                       );
-                      setShareMsg('Build imported!');
+                      setShareMsg({ text: `Imported ${decoded.vehicleId} build!`, tone: 'ok' });
                     }}
                     className="px-3 bg-[#10b981] text-[#0c0e12] font-display uppercase inline-flex items-center gap-1 cursor-pointer"
                   >
                     <Check className="w-3.5 h-3.5" /> Apply
                   </button>
                 </div>
-                {shareMsg && <div className="text-[#f5d000]">{shareMsg}</div>}
+                {shareMsg && (
+                  <div className={shareMsg.tone === 'ok' ? 'text-[#10b981] font-bold' : 'text-[#ff1f5a] font-bold'}>
+                    {shareMsg.text}
+                  </div>
+                )}
               </div>
             </div>
           )}

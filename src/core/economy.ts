@@ -109,6 +109,9 @@ export function createDefaultSave(): SaveDataV1 {
     settings: {
       graphics: 'auto',
       speedUnit: 'mph',
+      transmissionMode: 'auto',
+      shiftUpKey: 'KeyQ',
+      shiftDownKey: 'KeyZ',
       masterVolume: 0.72,
       sfxVolume: 0.85,
       musicVolume: 0.42,
@@ -116,6 +119,11 @@ export function createDefaultSave(): SaveDataV1 {
       cameraMode: 'chaseNear',
       cloakedTags: false,
       timeOfDay: 'sunset',
+      shakeIntensity: 1.0,
+      fovPunch: true,
+      colorblindSafe: false,
+      bloomEnabled: true,
+      minimalHud: false,
     },
   };
 }
@@ -251,10 +259,28 @@ export function migrateSave(raw: unknown): SaveDataV1 {
     bestScores: obj.bestScores && typeof obj.bestScores === 'object' ? obj.bestScores : {},
     contracts: Array.isArray(obj.contracts) && obj.contracts.length > 0 ? obj.contracts : fallback.contracts,
     hotPursuitRole: obj.hotPursuitRole === 'cop' ? 'cop' : 'racer',
-    settings: {
-      ...fallback.settings,
-      ...(obj.settings && typeof obj.settings === 'object' ? obj.settings : {}),
-    },
+    settings: (() => {
+      const rawSettings = obj.settings && typeof obj.settings === 'object' ? obj.settings : ({} as Partial<SaveDataV1['settings']>);
+      const clamp01 = (v: unknown, fb: number) =>
+        typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : fb;
+      const validKey = (v: unknown, fb: string) =>
+        typeof v === 'string' && /^(Key[A-Z]|Digit[0-9]|BracketLeft|BracketRight|ShiftLeft|ShiftRight|Comma|Period)$/.test(v) ? v : fb;
+      return {
+        ...fallback.settings,
+        ...rawSettings,
+        transmissionMode: rawSettings.transmissionMode === 'manual' ? 'manual' : 'auto',
+        shiftUpKey: validKey(rawSettings.shiftUpKey, fallback.settings.shiftUpKey),
+        shiftDownKey: validKey(rawSettings.shiftDownKey, fallback.settings.shiftDownKey),
+        masterVolume: clamp01(rawSettings.masterVolume, fallback.settings.masterVolume),
+        sfxVolume: clamp01(rawSettings.sfxVolume, fallback.settings.sfxVolume),
+        musicVolume: clamp01(rawSettings.musicVolume, fallback.settings.musicVolume),
+        shakeIntensity: clamp01(rawSettings.shakeIntensity, fallback.settings.shakeIntensity),
+        fovPunch: typeof rawSettings.fovPunch === 'boolean' ? rawSettings.fovPunch : fallback.settings.fovPunch,
+        colorblindSafe: typeof rawSettings.colorblindSafe === 'boolean' ? rawSettings.colorblindSafe : fallback.settings.colorblindSafe,
+        bloomEnabled: typeof rawSettings.bloomEnabled === 'boolean' ? rawSettings.bloomEnabled : fallback.settings.bloomEnabled,
+        minimalHud: typeof rawSettings.minimalHud === 'boolean' ? rawSettings.minimalHud : fallback.settings.minimalHud,
+      };
+    })(),
   };
   return ensureAllVehicleCustomizations(merged);
 }

@@ -51,7 +51,7 @@ A pure client-side 3D arcade street racing game set across Bayshore with seven p
 | Layer | Technology |
 |-------|------------|
 | UI | React 19, Tailwind CSS v4, Lucide React |
-| 3D rendering | Three.js 0.188 on WebGL2 (`RoomEnvironment` PBR reflections, bloom, day/sunset/night/blackout lighting) |
+| 3D rendering | Three.js 0.188 on WebGL2 (sky-synced procedural PMREM reflections via `createSkyEnvironmentMap`, adaptive DPR, toggleable bloom, day/sunset/night/blackout lighting) |
 | Simulation | Pure TypeScript fixed 60 Hz core with zero DOM, React, or Three.js imports |
 | Persistence | Browser `localStorage` with Zod schema validation and corruption recovery |
 | Build | Next.js 15 App Router (`npm run build`), optional static Vite bundle (`npm run build:static`) |
@@ -69,7 +69,7 @@ Requires Node 22+.
    ```bash
    npm ci
    ```
-2. Start the Next.js dev server at `http://localhost:3000`:
+2. Start the dev server at `http://localhost:3000` (`npm run dev` launches Vite; `npm run dev:next` launches Next.js):
    ```bash
    npm run dev
    ```

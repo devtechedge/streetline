@@ -16,6 +16,9 @@ export interface VehicleMeshBundle {
   underglow?: THREE.Mesh;
   lightbarRed?: THREE.Mesh;
   lightbarBlue?: THREE.Mesh;
+  policeGlowMesh?: THREE.Mesh;
+  rotorMat?: THREE.MeshStandardMaterial;
+  brakeStreakMeshes: THREE.Mesh[];
   headlightMat: THREE.MeshStandardMaterial;
   taillightMat: THREE.MeshStandardMaterial;
   exhaustFlames: THREE.Mesh[];
@@ -614,6 +617,7 @@ export function buildVehicleMesh(
   const frontWheelPivots: THREE.Object3D[] = [];
   const exhaustFlames: THREE.Mesh[] = [];
   const headlightCones: THREE.Mesh[] = [];
+  const brakeStreakMeshes: THREE.Mesh[] = [];
   const rideOffset = cust.rideHeight;
 
   const flameGeo = new THREE.ConeGeometry(0.11, 0.95, 10);
@@ -1031,9 +1035,32 @@ export function buildVehicleMesh(
     group.add(underglow);
   }
 
-  // Police flashing LED lightbar
+  // Soft additive rear brake-light streak ribbons (visible under hard braking or high-speed night driving)
+  const streakGeo = new THREE.PlaneGeometry(0.16, 2.2);
+  streakGeo.rotateX(-Math.PI / 2);
+  streakGeo.translate(0, 0, 1.1);
+  const streakMat = new THREE.MeshBasicMaterial({
+    color: '#ff1f3a',
+    transparent: true,
+    opacity: 0.0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+    side: THREE.DoubleSide,
+  });
+  const streakOffsets = spec.isBike ? [0] : [-spec.width * 0.34, spec.width * 0.34];
+  for (const sx of streakOffsets) {
+    const streak = new THREE.Mesh(streakGeo, streakMat);
+    streak.position.set(sx, spec.wheelRadius * 0.55 + spec.height * 0.42 + rideOffset, spec.length * 0.5);
+    streak.visible = false;
+    bodyPivot.add(streak);
+    brakeStreakMeshes.push(streak);
+  }
+
+  // Police flashing LED lightbar + soft red/blue asphalt bounce pool
   let lightbarRed: THREE.Mesh | undefined;
   let lightbarBlue: THREE.Mesh | undefined;
+  let policeGlowMesh: THREE.Mesh | undefined;
   if (options.isCop || spec.isCopSpec) {
     const barY = spec.wheelRadius * 0.52 + spec.height * 0.96 + rideOffset;
     const barBase = new THREE.Mesh(new THREE.BoxGeometry(1.16, 0.08, 0.22), darkTrimMat);
@@ -1051,6 +1078,21 @@ export function buildVehicleMesh(
     );
     lightbarBlue.position.set(0.33, barY + 0.03, 0.14);
     bodyPivot.add(lightbarBlue);
+
+    policeGlowMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(spec.width * 5.2, spec.length * 3.8),
+      new THREE.MeshBasicMaterial({
+        color: '#ff1133',
+        map: getSharedContactShadowTex(),
+        transparent: true,
+        opacity: 0.26,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    policeGlowMesh.rotation.x = -Math.PI / 2;
+    policeGlowMesh.position.y = 0.04;
+    group.add(policeGlowMesh);
   }
 
   const esfDome = new THREE.Mesh(
@@ -1075,6 +1117,9 @@ export function buildVehicleMesh(
     underglow,
     lightbarRed,
     lightbarBlue,
+    policeGlowMesh,
+    rotorMat,
+    brakeStreakMeshes,
     headlightMat,
     taillightMat,
     exhaustFlames,
@@ -1220,7 +1265,9 @@ export function buildTrafficMesh(color: string, includeRunningLights = true): TH
 
   if (includeRunningLights) {
     const hlMat = new THREE.MeshBasicMaterial({ color: '#fff3cc', toneMapped: false });
-    const tlMat = new THREE.MeshBasicMaterial({ color: '#ff1f3a', toneMapped: false });
+    const tlMat = new THREE.MeshBasicMaterial({ color: '#c81428', toneMapped: false });
+    const sigLMat = new THREE.MeshBasicMaterial({ color: '#ffaa00', toneMapped: false });
+    const sigRMat = new THREE.MeshBasicMaterial({ color: '#ffaa00', toneMapped: false });
     [-0.58, 0.58].forEach((hx) => {
       const hl = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.09, 0.06), hlMat);
       hl.position.set(hx, 0.6, -2.14);
@@ -1229,6 +1276,16 @@ export function buildTrafficMesh(color: string, includeRunningLights = true): TH
       tl.position.set(hx, 0.66, 2.16);
       g.add(tl);
     });
+    const sigL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.075, 0.07), sigLMat);
+    sigL.position.set(-0.82, 0.66, 2.16);
+    sigL.visible = false;
+    const sigR = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.075, 0.07), sigRMat);
+    sigR.position.set(0.82, 0.66, 2.16);
+    sigR.visible = false;
+    g.add(sigL, sigR);
+    g.userData.taillightMat = tlMat;
+    g.userData.sigL = sigL;
+    g.userData.sigR = sigR;
   } else {
     const tlMat = new THREE.MeshBasicMaterial({ color: '#6b1018' });
     [-0.58, 0.58].forEach((hx) => {

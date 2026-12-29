@@ -1,19 +1,28 @@
-import { BurstChimePack, ExhaustTune } from '../core/types';
+import { BurstChimePack, ExhaustTune, SurfaceKind, VehicleArchetype } from '../core/types';
 
 export class ProceduralAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
   private musicGain: GainNode | null = null;
+  private echoDelay: DelayNode | null = null;
+  private echoFeedback: GainNode | null = null;
+  private echoWet: GainNode | null = null;
 
   private engineOsc1: OscillatorNode | null = null;
   private engineOsc2: OscillatorNode | null = null;
+  private turboOsc: OscillatorNode | null = null;
+  private turboGain: GainNode | null = null;
   private engineFilter: BiquadFilterNode | null = null;
   private engineGain: GainNode | null = null;
 
   private screechSource: AudioBufferSourceNode | null = null;
   private screechFilter: BiquadFilterNode | null = null;
   private screechGain: GainNode | null = null;
+
+  private surfaceSource: AudioBufferSourceNode | null = null;
+  private surfaceFilter: BiquadFilterNode | null = null;
+  private surfaceGain: GainNode | null = null;
 
   private sirenOsc: OscillatorNode | null = null;
   private sirenGain: GainNode | null = null;
@@ -22,6 +31,9 @@ export class ProceduralAudioEngine {
   private musicTimer: number | null = null;
   private musicStep = 0;
   private musicTrackIndex = 0;
+  private musicIntensity = 0.25;
+  private musicPursuit = false;
+  private archetype: VehicleArchetype = 'coupe';
   private unlocked = false;
   private muted = false;
   private masterVol = 0.72;
@@ -45,9 +57,23 @@ export class ProceduralAudioEngine {
       this.sfxGain.connect(this.masterGain);
       this.musicGain.connect(this.masterGain);
       this.masterGain.connect(ctx.destination);
+
+      // Subtle tunnel / overpass canyon echo send bus
+      this.echoDelay = ctx.createDelay(0.45);
+      this.echoDelay.delayTime.value = 0.14;
+      this.echoFeedback = ctx.createGain();
+      this.echoFeedback.gain.value = 0.28;
+      this.echoWet = ctx.createGain();
+      this.echoWet.gain.value = 0.0;
+      this.sfxGain.connect(this.echoDelay);
+      this.echoDelay.connect(this.echoFeedback);
+      this.echoFeedback.connect(this.echoDelay);
+      this.echoDelay.connect(this.echoWet);
+      this.echoWet.connect(this.masterGain);
+
       this.applyVolumes();
 
-      // Pre-build reusable noise buffer for screech, crashes, exhaust pops
+      // Pre-build reusable noise buffer for screech, road texture, crashes, exhaust pops
       const bufSize = ctx.sampleRate * 1.5;
       const buf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
       const data = buf.getChannelData(0);
@@ -80,6 +106,16 @@ export class ProceduralAudioEngine {
       this.engineOsc1.start();
       this.engineOsc2.start();
 
+      // Turbo spool whine oscillator
+      this.turboOsc = ctx.createOscillator();
+      this.turboOsc.type = 'sine';
+      this.turboOsc.frequency.value = 900;
+      this.turboGain = ctx.createGain();
+      this.turboGain.gain.value = 0.0;
+      this.turboOsc.connect(this.turboGain);
+      this.turboGain.connect(this.sfxGain);
+      this.turboOsc.start();
+
       // Tire screech bandpass noise loop
       this.screechSource = ctx.createBufferSource();
       this.screechSource.buffer = this.noiseBuffer;
@@ -90,11 +126,25 @@ export class ProceduralAudioEngine {
       this.screechFilter.Q.value = 5.0;
       this.screechGain = ctx.createGain();
       this.screechGain.gain.value = 0;
-
       this.screechSource.connect(this.screechFilter);
       this.screechFilter.connect(this.screechGain);
       this.screechGain.connect(this.sfxGain);
       this.screechSource.start();
+
+      // Surface road rolling noise loop (tarmac/wet sizzle/dust gravel/cobble rumble)
+      this.surfaceSource = ctx.createBufferSource();
+      this.surfaceSource.buffer = this.noiseBuffer;
+      this.surfaceSource.loop = true;
+      this.surfaceFilter = ctx.createBiquadFilter();
+      this.surfaceFilter.type = 'bandpass';
+      this.surfaceFilter.frequency.value = 420;
+      this.surfaceFilter.Q.value = 1.4;
+      this.surfaceGain = ctx.createGain();
+      this.surfaceGain.gain.value = 0;
+      this.surfaceSource.connect(this.surfaceFilter);
+      this.surfaceFilter.connect(this.surfaceGain);
+      this.surfaceGain.connect(this.sfxGain);
+      this.surfaceSource.start();
 
       // Distant police siren synth
       this.sirenOsc = ctx.createOscillator();
@@ -107,10 +157,46 @@ export class ProceduralAudioEngine {
       this.sirenOsc.start();
 
       this.unlocked = true;
+      this.applyArchetypeRecipe();
       this.startMusicLoop();
     } catch {
       // Audio unavailable in headless / restricted browser
     }
+  }
+
+  public setVehicleArchetype(archetype: VehicleArchetype): void {
+    this.archetype = archetype;
+    this.applyArchetypeRecipe();
+  }
+
+  private getArchetypeRecipe(): { osc1: OscillatorType; osc2: OscillatorType; ratio2: number; pitchScale: number; q: number } {
+    switch (this.archetype) {
+      case 'muscle':
+        return { osc1: 'sawtooth', osc2: 'square', ratio2: 1.01, pitchScale: 0.72, q: 4.0 };
+      case 'jdm':
+        return { osc1: 'sawtooth', osc2: 'triangle', ratio2: 1.5, pitchScale: 1.08, q: 3.4 };
+      case 'rally':
+        return { osc1: 'square', osc2: 'sawtooth', ratio2: 1.25, pitchScale: 0.92, q: 2.8 };
+      case 'hypercar':
+        return { osc1: 'sawtooth', osc2: 'sawtooth', ratio2: 2.0, pitchScale: 1.28, q: 3.6 };
+      case 'bike':
+        return { osc1: 'sawtooth', osc2: 'triangle', ratio2: 2.5, pitchScale: 1.72, q: 4.2 };
+      default:
+        return { osc1: 'sawtooth', osc2: 'triangle', ratio2: 1.5, pitchScale: 1.0, q: 3.2 };
+    }
+  }
+
+  private applyArchetypeRecipe(): void {
+    if (!this.engineOsc1 || !this.engineOsc2 || !this.engineFilter) return;
+    const r = this.getArchetypeRecipe();
+    this.engineOsc1.type = r.osc1;
+    this.engineOsc2.type = r.osc2;
+    this.engineFilter.Q.value = r.q;
+  }
+
+  public setMusicContext(intensity: number, pursuitActive: boolean): void {
+    this.musicIntensity = Math.max(0, Math.min(1, intensity));
+    this.musicPursuit = pursuitActive;
   }
 
   public setVolumes(master: number, sfx: number, music: number, muted: boolean): void {
@@ -197,6 +283,22 @@ export class ProceduralAudioEngine {
       osc.start(now);
       osc.stop(now + 0.16);
 
+      // Adaptive multi-stem arp/lead fading in at high speed, Burst, Heat or Lockdown
+      if ((this.musicIntensity > 0.48 || this.musicPursuit) && step % 2 === 0) {
+        const arp = this.ctx.createOscillator();
+        const ag = this.ctx.createGain();
+        const arpMul = this.musicPursuit ? (step % 4 === 0 ? 4 : 3.75) : (step % 4 === 0 ? 4 : 3);
+        arp.type = this.musicPursuit ? 'sawtooth' : 'triangle';
+        arp.frequency.setValueAtTime(bass * arpMul, now);
+        const leadVol = (this.musicPursuit ? 0.06 : 0.045) * Math.max(0.35, this.musicIntensity);
+        ag.gain.setValueAtTime(leadVol, now);
+        ag.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+        arp.connect(ag);
+        ag.connect(this.musicGain);
+        arp.start(now);
+        arp.stop(now + 0.12);
+      }
+
       this.musicStep++;
     }, 128);
   }
@@ -209,22 +311,43 @@ export class ProceduralAudioEngine {
     exhaustPop: boolean,
     pursuitActive: boolean,
     activeGame: boolean,
-    nowSec: number
+    nowSec: number,
+    surfaceKind: SurfaceKind = 'tarmac',
+    underCover = false,
+    nearestCopDist = 80,
+    nearestCopRelVel = 0
   ): void {
     if (!this.ctx || !this.engineOsc1 || !this.engineOsc2 || !this.engineFilter || !this.engineGain) return;
     if (this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
-    const baseHz = 42 + exhaust.basePitch * 68;
-    const targetHz = baseHz + rpm * (155 + exhaust.basePitch * 90) + Math.abs(speed) * 0.6;
+    const recipe = this.getArchetypeRecipe();
+    const baseHz = (42 + exhaust.basePitch * 68) * recipe.pitchScale;
+    const targetHz = baseHz + rpm * (155 + exhaust.basePitch * 90) * recipe.pitchScale + Math.abs(speed) * 0.55;
     this.engineOsc1.frequency.setTargetAtTime(targetHz, now, 0.04);
-    this.engineOsc2.frequency.setTargetAtTime(targetHz * (1.5 + exhaust.harmonicRasp * 0.5), now, 0.04);
+    this.engineOsc2.frequency.setTargetAtTime(targetHz * (recipe.ratio2 + exhaust.harmonicRasp * 0.25), now, 0.04);
     this.engineFilter.frequency.setTargetAtTime(
-      260 + rpm * 1200 + exhaust.harmonicRasp * 850,
+      260 + rpm * 1250 + exhaust.harmonicRasp * 850,
       now,
       0.05
     );
     const vol = activeGame ? 0.08 + rpm * 0.1 : 0.0;
     this.engineGain.gain.setTargetAtTime(vol, now, 0.06);
+
+    // Turbo spool whine scaling with RPM & exhaust turboFlutter tune
+    if (this.turboOsc && this.turboGain) {
+      const turboVol = activeGame && rpm > 0.52 ? (rpm - 0.52) * 0.055 * (0.4 + exhaust.turboFlutter) : 0;
+      this.turboOsc.frequency.setTargetAtTime(880 + rpm * 2400, now, 0.06);
+      this.turboGain.gain.setTargetAtTime(turboVol, now, 0.08);
+    }
+
+    // Tunnel / overpass echo ambience
+    if (this.echoWet) {
+      this.echoWet.gain.setTargetAtTime(activeGame && underCover ? 0.22 : 0.03, now, 0.12);
+    }
+
+    // Adaptive music intensity stem
+    this.musicIntensity = Math.min(1, Math.abs(speed) / 82);
+    this.musicPursuit = pursuitActive;
 
     // Exhaust overrun pop/crackle
     if (exhaustPop && exhaust.overrunPop > 0.15 && now - this.lastExhaustPopTime > 0.08) {
@@ -234,17 +357,38 @@ export class ProceduralAudioEngine {
 
     // Tire screech
     if (this.screechGain && this.screechFilter) {
-      const targetScreech = activeGame && drifting ? Math.min(0.14, Math.abs(speed) * 0.0035) : 0;
+      const surfMul = surfaceKind === 'dust' ? 0.35 : surfaceKind === 'wet' ? 0.6 : 1.0;
+      const targetScreech = activeGame && drifting ? Math.min(0.14, Math.abs(speed) * 0.0035 * surfMul) : 0;
       this.screechGain.gain.setTargetAtTime(targetScreech, now, 0.05);
-      this.screechFilter.frequency.setTargetAtTime(1150 + Math.abs(speed) * 14, now, 0.06);
+      this.screechFilter.frequency.setTargetAtTime(
+        (surfaceKind === 'dust' ? 680 : 1150) + Math.abs(speed) * 14,
+        now,
+        0.06
+      );
     }
 
-    // Police siren Doppler sweep
+    // Surface rolling road noise foley
+    if (this.surfaceGain && this.surfaceFilter) {
+      const absS = Math.abs(speed);
+      const targetRoadVol = activeGame && absS > 4 ? Math.min(0.065, absS * 0.00085) * (surfaceKind === 'wet' ? 1.35 : surfaceKind === 'dust' ? 1.2 : 0.85) : 0;
+      const freq =
+        surfaceKind === 'wet' ? 1650
+          : surfaceKind === 'dust' ? 780
+            : surfaceKind === 'cobble' ? 210
+              : surfaceKind === 'concrete' ? 520
+                : 390;
+      this.surfaceFilter.frequency.setTargetAtTime(freq + absS * 4.5, now, 0.08);
+      this.surfaceGain.gain.setTargetAtTime(targetRoadVol, now, 0.08);
+    }
+
+    // Spatial Doppler police siren sweep
     if (this.sirenOsc && this.sirenGain) {
       if (activeGame && pursuitActive) {
         const wail = Math.sin(nowSec * 4.2) * 240;
-        this.sirenOsc.frequency.setTargetAtTime(790 + wail, now, 0.05);
-        this.sirenGain.gain.setTargetAtTime(0.055, now, 0.1);
+        const doppler = Math.max(-130, Math.min(130, nearestCopRelVel * 2.2));
+        const atten = Math.max(0.15, Math.min(1, 1 - nearestCopDist / 220));
+        this.sirenOsc.frequency.setTargetAtTime(790 + wail + doppler, now, 0.05);
+        this.sirenGain.gain.setTargetAtTime(0.065 * atten, now, 0.1);
       } else {
         this.sirenGain.gain.setTargetAtTime(0, now, 0.12);
       }
@@ -339,6 +483,38 @@ export class ProceduralAudioEngine {
     });
   }
 
+  public playShiftClunk(): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const o = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    o.type = 'triangle';
+    o.frequency.setValueAtTime(185, now);
+    o.frequency.exponentialRampToValueAtTime(52, now + 0.065);
+    g.gain.setValueAtTime(0.14, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+    o.connect(g);
+    g.connect(this.sfxGain);
+    o.start(now);
+    o.stop(now + 0.085);
+  }
+
+  public playTelegraphChirp(): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const o = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    o.type = 'square';
+    o.frequency.setValueAtTime(1240, now);
+    o.frequency.setValueAtTime(1680, now + 0.05);
+    g.gain.setValueAtTime(0.055, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+    o.connect(g);
+    g.connect(this.sfxGain);
+    o.start(now);
+    o.stop(now + 0.12);
+  }
+
   public playCrash(intensity = 0.7): void {
     if (!this.ctx || !this.sfxGain || !this.noiseBuffer || this.muted) return;
     const now = this.ctx.currentTime;
@@ -346,15 +522,28 @@ export class ProceduralAudioEngine {
     src.buffer = this.noiseBuffer;
     const flt = this.ctx.createBiquadFilter();
     flt.type = 'lowpass';
-    flt.frequency.value = 320 + intensity * 380;
+    flt.frequency.value = 340 + intensity * 520;
     const g = this.ctx.createGain();
-    g.gain.setValueAtTime(Math.min(0.32, 0.14 + intensity * 0.22), now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    g.gain.setValueAtTime(Math.min(0.36, 0.14 + intensity * 0.24), now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
     src.connect(flt);
     flt.connect(g);
     g.connect(this.sfxGain);
     src.start(now);
-    src.stop(now + 0.25);
+    src.stop(now + 0.28);
+
+    // Metallic low sub-thump scaled by impact force
+    const sub = this.ctx.createOscillator();
+    const sg = this.ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(110 + intensity * 40, now);
+    sub.frequency.exponentialRampToValueAtTime(32, now + 0.18);
+    sg.gain.setValueAtTime(Math.min(0.28, 0.08 + intensity * 0.2), now);
+    sg.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+    sub.connect(sg);
+    sg.connect(this.sfxGain);
+    sub.start(now);
+    sub.stop(now + 0.22);
   }
 
   public playEmpPulse(): void {
@@ -396,7 +585,9 @@ export class ProceduralAudioEngine {
     try {
       this.engineOsc1?.stop();
       this.engineOsc2?.stop();
+      this.turboOsc?.stop();
       this.screechSource?.stop();
+      this.surfaceSource?.stop();
       this.sirenOsc?.stop();
       this.ctx?.close();
     } catch {

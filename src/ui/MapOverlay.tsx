@@ -41,9 +41,36 @@ export function MapOverlay({ save, onLaunchMode, onUpdateSave, onResetSave, onGa
   const [hpRole, setHpRole] = useState<HotPursuitRole>(save.hotPursuitRole);
   const [padBindings, setPadBindings] = useState<GamepadBindings>(() => loadGamepadBindings());
   const [listeningAction, setListeningAction] = useState<GamepadAction | null>(null);
+  const [listeningKey, setListeningKey] = useState<'shiftUpKey' | 'shiftDownKey' | null>(null);
+
+  useEffect(() => {
+    if (!listeningKey) return;
+    const onKey = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.code === 'Escape') {
+        setListeningKey(null);
+        return;
+      }
+      onUpdateSave({
+        ...save,
+        settings: { ...save.settings, [listeningKey]: e.code },
+      });
+      setListeningKey(null);
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [listeningKey, save, onUpdateSave]);
 
   useEffect(() => {
     if (!listeningAction) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        setListeningAction(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
     let rafId = 0;
     const poll = () => {
       const pads = typeof navigator !== 'undefined' && navigator.getGamepads ? navigator.getGamepads() : [];
@@ -61,8 +88,26 @@ export function MapOverlay({ save, onLaunchMode, onUpdateSave, onResetSave, onGa
       rafId = window.requestAnimationFrame(poll);
     };
     rafId = window.requestAnimationFrame(poll);
-    return () => window.cancelAnimationFrame(rafId);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.cancelAnimationFrame(rafId);
+    };
   }, [listeningAction, padBindings, onGamepadBindingsChange]);
+
+  const formatKeyCode = (code: string) =>
+    code.startsWith('Key') ? code.slice(3) : code.replace('Bracket', '');
+
+  const duplicateButtons = (() => {
+    const counts = new Map<number, number>();
+    for (const { id } of GAMEPAD_ACTIONS) {
+      counts.set(padBindings[id], (counts.get(padBindings[id]) ?? 0) + 1);
+    }
+    const dups = new Set<number>();
+    for (const [btn, count] of counts) {
+      if (count > 1) dups.add(btn);
+    }
+    return dups;
+  })();
 
   const activeBet = RIVAL_SIDE_BETS.find((b) => b.id === selectedBet);
 
@@ -353,22 +398,125 @@ export function MapOverlay({ save, onLaunchMode, onUpdateSave, onResetSave, onGa
                     ))}
                   </div>
                 </div>
-                <div>
-                  <div className="text-slate-300 mb-1">SPEED UNIT</div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {(['mph', 'kmh'] as const).map((u) => (
-                      <button
-                        key={u}
-                        type="button"
-                        onClick={() => onUpdateSave({ ...save, settings: { ...save.settings, speedUnit: u } })}
-                        className={`py-2 uppercase font-display border cursor-pointer ${
-                          save.settings.speedUnit === u ? 'bg-[#00f0ff] text-[#0c0e12]' : 'border-white/15 text-white'
-                        }`}
-                      >
-                        {u}
-                      </button>
-                    ))}
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <div className="text-slate-300 mb-1">SPEED UNIT</div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {(['mph', 'kmh'] as const).map((u) => (
+                        <button
+                          key={u}
+                          type="button"
+                          onClick={() => onUpdateSave({ ...save, settings: { ...save.settings, speedUnit: u } })}
+                          className={`py-2 uppercase font-display border cursor-pointer ${
+                            save.settings.speedUnit === u ? 'bg-[#00f0ff] text-[#0c0e12]' : 'border-white/15 text-white'
+                          }`}
+                        >
+                          {u}
+                        </button>
+                      ))}
+                    </div>
                   </div>
+                  <div>
+                    <div className="text-slate-300 mb-1">TRANSMISSION</div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {(['auto', 'manual'] as const).map((mode) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          data-testid={`transmission-${mode}`}
+                          onClick={() =>
+                            onUpdateSave({ ...save, settings: { ...save.settings, transmissionMode: mode } })
+                          }
+                          className={`py-2 uppercase font-display border cursor-pointer ${
+                            save.settings.transmissionMode === mode
+                              ? 'bg-[#f5d000] text-[#0c0e12]'
+                              : 'border-white/15 text-white'
+                          }`}
+                        >
+                          {mode}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    data-testid="remap-shiftUpKey"
+                    onClick={() => setListeningKey(listeningKey === 'shiftUpKey' ? null : 'shiftUpKey')}
+                    className={`flex items-center justify-between px-2.5 py-2 border cursor-pointer ${
+                      listeningKey === 'shiftUpKey'
+                        ? 'bg-[#f5d000] text-[#0c0e12] border-[#f5d000]'
+                        : 'bg-black/45 border-white/15 text-white hover:border-[#f5d000]'
+                    }`}
+                  >
+                    <span className="text-[10px]">SHIFT UP</span>
+                    <span className="font-display text-xs">
+                      {listeningKey === 'shiftUpKey' ? 'PRESS...' : formatKeyCode(save.settings.shiftUpKey)}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="remap-shiftDownKey"
+                    onClick={() => setListeningKey(listeningKey === 'shiftDownKey' ? null : 'shiftDownKey')}
+                    className={`flex items-center justify-between px-2.5 py-2 border cursor-pointer ${
+                      listeningKey === 'shiftDownKey'
+                        ? 'bg-[#f5d000] text-[#0c0e12] border-[#f5d000]'
+                        : 'bg-black/45 border-white/15 text-white hover:border-[#f5d000]'
+                    }`}
+                  >
+                    <span className="text-[10px]">SHIFT DOWN</span>
+                    <span className="font-display text-xs">
+                      {listeningKey === 'shiftDownKey' ? 'PRESS...' : formatKeyCode(save.settings.shiftDownKey)}
+                    </span>
+                  </button>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="toggle-fovPunch"
+                    onClick={() =>
+                      onUpdateSave({
+                        ...save,
+                        settings: { ...save.settings, fovPunch: !save.settings.fovPunch },
+                      })
+                    }
+                    className={`py-2 px-1.5 text-[10px] font-display uppercase border cursor-pointer ${
+                      save.settings.fovPunch ? 'bg-[#00f0ff] text-[#0c0e12] border-[#00f0ff]' : 'border-white/15 text-slate-300'
+                    }`}
+                  >
+                    FOV Punch: {save.settings.fovPunch ? 'On' : 'Off'}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="toggle-bloom"
+                    onClick={() =>
+                      onUpdateSave({
+                        ...save,
+                        settings: { ...save.settings, bloomEnabled: !save.settings.bloomEnabled },
+                      })
+                    }
+                    className={`py-2 px-1.5 text-[10px] font-display uppercase border cursor-pointer ${
+                      save.settings.bloomEnabled ? 'bg-[#00f0ff] text-[#0c0e12] border-[#00f0ff]' : 'border-white/15 text-slate-300'
+                    }`}
+                  >
+                    Bloom: {save.settings.bloomEnabled ? 'On' : 'Off'}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="toggle-colorblind"
+                    onClick={() =>
+                      onUpdateSave({
+                        ...save,
+                        settings: { ...save.settings, colorblindSafe: !save.settings.colorblindSafe },
+                      })
+                    }
+                    className={`py-2 px-1.5 text-[10px] font-display uppercase border cursor-pointer ${
+                      save.settings.colorblindSafe ? 'bg-[#f5d000] text-[#0c0e12] border-[#f5d000]' : 'border-white/15 text-slate-300'
+                    }`}
+                  >
+                    CB Safe: {save.settings.colorblindSafe ? 'On' : 'Off'}
+                  </button>
                 </div>
               </div>
 
@@ -413,6 +561,27 @@ export function MapOverlay({ save, onLaunchMode, onUpdateSave, onResetSave, onGa
                     className="sl-slider w-full"
                   />
                 </div>
+                <div>
+                  <div className="flex justify-between mb-1">
+                    <span>CAMERA SHAKE</span>
+                    <span>{Math.round((save.settings.shakeIntensity ?? 1) * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={save.settings.shakeIntensity ?? 1}
+                    onChange={(e) =>
+                      onUpdateSave({
+                        ...save,
+                        settings: { ...save.settings, shakeIntensity: Number(e.target.value) },
+                      })
+                    }
+                    className="sl-slider w-full"
+                    aria-label="Camera Shake Intensity"
+                  />
+                </div>
                 <div className="pt-2">
                   <button
                     type="button"
@@ -425,9 +594,17 @@ export function MapOverlay({ save, onLaunchMode, onUpdateSave, onResetSave, onGa
               </div>
 
               <div className="md:col-span-2 pt-3 border-t border-white/10">
-                <div className="flex items-center justify-between mb-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                   <div className="inline-flex items-center gap-1.5 text-slate-300 font-display uppercase text-xs">
                     <Gamepad2 className="w-4 h-4 text-[#00f0ff]" /> Gamepad Button Remap
+                    {duplicateButtons.size > 0 && (
+                      <span className="ml-2 px-2 py-0.5 text-[9px] bg-[#ff5f00]/25 border border-[#ff5f00] text-[#ff9f50]">
+                        Duplicate binding
+                      </span>
+                    )}
+                    {listeningAction && (
+                      <span className="ml-2 text-[10px] text-[#f5d000]">Press gamepad button (Esc to cancel)</span>
+                    )}
                   </div>
                   <button
                     type="button"
@@ -445,10 +622,13 @@ export function MapOverlay({ save, onLaunchMode, onUpdateSave, onResetSave, onGa
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
                   {GAMEPAD_ACTIONS.map(({ id, label }) => {
                     const isListening = listeningAction === id;
+                    const isDup = duplicateButtons.has(padBindings[id]);
                     return (
                       <div
                         key={id}
-                        className="flex items-center justify-between gap-2 bg-black/45 border border-white/10 px-2.5 py-1.5"
+                        className={`flex items-center justify-between gap-2 bg-black/45 border px-2.5 py-1.5 ${
+                          isDup ? 'border-[#ff5f00]/80' : 'border-white/10'
+                        }`}
                       >
                         <span className="text-[11px] truncate">{label}</span>
                         <div className="flex items-center gap-1 shrink-0">
@@ -459,7 +639,9 @@ export function MapOverlay({ save, onLaunchMode, onUpdateSave, onResetSave, onGa
                             className={`px-2 py-1 text-[10px] font-display uppercase border cursor-pointer ${
                               isListening
                                 ? 'bg-[#f5d000] text-[#0c0e12] border-[#f5d000]'
-                                : 'bg-black/60 text-[#00f0ff] border-white/15 hover:border-[#f5d000]'
+                                : isDup
+                                  ? 'bg-[#ff5f00]/20 text-[#ffb070] border-[#ff5f00]'
+                                  : 'bg-black/60 text-[#00f0ff] border-white/15 hover:border-[#f5d000]'
                             }`}
                           >
                             {isListening ? 'Press btn...' : formatGamepadButton(padBindings[id])}

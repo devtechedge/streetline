@@ -4,7 +4,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { CameraMode, GraphicsQuality, TimeOfDay } from '../core/types';
+import { CameraMode, DistrictId, GraphicsQuality, TimeOfDay } from '../core/types';
 import {
   GARAGE_CAMERA_FOV,
   GarageVehicleFootprint,
@@ -178,8 +178,25 @@ export class StreetlineRenderer {
   private readonly skyMat: THREE.ShaderMaterial;
   private composer: EffectComposer | null = null;
   private bloomPass: UnrealBloomPass | null = null;
+  private gradingPass: ShaderPass | null = null;
+  private readonly envCache = new Map<TimeOfDay, THREE.Texture>();
   private envTexture: THREE.Texture | null = null;
   private elapsedTime = 0;
+
+  // Per-district atmospheric grading & user toggles
+  private currentDistrict: DistrictId = 'downtown';
+  private readonly districtTintTarget = new THREE.Color('#fff9f0');
+  private districtExposureTarget = 0.0;
+  private bloomEnabled = true;
+  private shakeIntensity = 1.0;
+  private fovPunchEnabled = true;
+
+  // Smooth adaptive DPR scaler (disabled on software WebGL)
+  private currentQuality: GraphicsQuality = 'high';
+  private maxAllowedDpr = 1.75;
+  private currentDpr = 1.0;
+  private frameTimeEma = 1 / 60;
+  private dprAdjustAccum = 0;
 
   // Initial hero framing: low rear-quarter/side view looking north down the glowing sunset boulevard canyon
   private readonly camPos = new THREE.Vector3(5.6, 1.55, 48.2);
@@ -393,6 +410,8 @@ export class StreetlineRenderer {
       const gradingShader = {
         uniforms: {
           tDiffuse: { value: null },
+          uDistrictTint: { value: new THREE.Color('#fff9f0') },
+          uExposureBias: { value: 0.0 },
         },
         vertexShader: `
           varying vec2 vUv;
@@ -403,15 +422,18 @@ export class StreetlineRenderer {
         `,
         fragmentShader: `
           uniform sampler2D tDiffuse;
+          uniform vec3 uDistrictTint;
+          uniform float uExposureBias;
           varying vec2 vUv;
           void main() {
             vec4 tex = texture2D(tDiffuse, vUv);
-            vec3 col = tex.rgb;
-            // Subtle cinematic contrast S-curve + cool shadow / warm highlight split tone
+            vec3 col = tex.rgb * (1.0 + uExposureBias);
+            // Subtle cinematic contrast S-curve + cool shadow / warm highlight split tone + district LUT shift
             float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
             vec3 shadowTint = vec3(0.95, 0.97, 1.06);
             vec3 highlightTint = vec3(1.04, 1.01, 0.96);
             col *= mix(shadowTint, highlightTint, smoothstep(0.08, 0.72, luma));
+            col *= mix(vec3(1.0), uDistrictTint, 0.42);
             col = mix(col, col * col * (3.0 - 2.0 * col), 0.14);
             // Very gentle optical edge vignette grounding focus on the road & hero car
             vec2 d = (vUv - 0.5) * vec2(1.15, 1.0);
@@ -420,7 +442,8 @@ export class StreetlineRenderer {
           }
         `,
       };
-      this.composer.addPass(new ShaderPass(gradingShader));
+      this.gradingPass = new ShaderPass(gradingShader);
+      this.composer.addPass(this.gradingPass);
       this.composer.addPass(new OutputPass());
     }
 
@@ -443,6 +466,7 @@ export class StreetlineRenderer {
   }
 
   public applyQuality(quality: GraphicsQuality): void {
+    this.currentQuality = quality;
     const base = window.devicePixelRatio || 1;
     let dpr = 1;
     if (!this.isSoftwareGl) {
@@ -451,8 +475,77 @@ export class StreetlineRenderer {
       else if (quality === 'low') dpr = 1;
       else dpr = Math.min(1.75, base);
     }
+    this.maxAllowedDpr = dpr;
+    this.currentDpr = dpr;
     this.renderer.setPixelRatio(dpr);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl && quality !== 'low';
+  }
+
+  public setBloomEnabled(enabled: boolean): void {
+    this.bloomEnabled = enabled;
+    if (this.bloomPass) {
+      this.bloomPass.enabled = enabled;
+    }
+  }
+
+  public setShakeIntensity(intensity: number): void {
+    this.shakeIntensity = Math.max(0, Math.min(2, intensity));
+  }
+
+  public setFovPunchEnabled(enabled: boolean): void {
+    this.fovPunchEnabled = enabled;
+  }
+
+  public setDistrict(district: DistrictId): void {
+    if (district === this.currentDistrict) return;
+    this.currentDistrict = district;
+    switch (district) {
+      case 'highway':
+        this.districtTintTarget.set('#e8f2ff'); // crisp cool cobalt velocity
+        this.districtExposureTarget = 0.03;
+        break;
+      case 'docks':
+        this.districtTintTarget.set('#ffead2'); // industrial sodium amber
+        this.districtExposureTarget = -0.02;
+        break;
+      case 'canals':
+        this.districtTintTarget.set('#dcf7f2'); // coastal emerald-teal mist
+        this.districtExposureTarget = 0.01;
+        break;
+      case 'hills':
+        this.districtTintTarget.set('#ffe4f0'); // canyon dusk rose/magenta
+        this.districtExposureTarget = 0.02;
+        break;
+      case 'downtown':
+      default:
+        this.districtTintTarget.set('#fff9f0'); // warm golden-hour boulevard
+        this.districtExposureTarget = 0.0;
+        break;
+    }
+  }
+
+  public reportFrameTime(rawDt: number): void {
+    if (this.isSoftwareGl || this.currentQuality === 'low') return;
+    const clamped = Math.min(0.1, Math.max(0.004, rawDt));
+    this.frameTimeEma = this.frameTimeEma * 0.92 + clamped * 0.08;
+    this.dprAdjustAccum += rawDt;
+    if (this.dprAdjustAccum < 1.5) return;
+    this.dprAdjustAccum = 0;
+
+    let nextDpr = this.currentDpr;
+    if (this.frameTimeEma > 1 / 48 && this.currentDpr > 0.75) {
+      nextDpr = Math.max(0.75, Math.round((this.currentDpr - 0.12) * 100) / 100);
+    } else if (this.frameTimeEma < 1 / 57 && this.currentDpr < this.maxAllowedDpr) {
+      nextDpr = Math.min(this.maxAllowedDpr, Math.round((this.currentDpr + 0.08) * 100) / 100);
+    }
+    if (Math.abs(nextDpr - this.currentDpr) >= 0.05) {
+      this.currentDpr = nextDpr;
+      this.renderer.setPixelRatio(nextDpr);
+      const rect = this.renderer.domElement.getBoundingClientRect();
+      if (this.composer && rect.width > 0 && rect.height > 0) {
+        this.composer.setPixelRatio(nextDpr);
+      }
+    }
   }
 
   public resize(width: number, height: number): void {
@@ -500,14 +593,17 @@ export class StreetlineRenderer {
     this.renderer.toneMappingExposure = p.exposure;
     if (this.bloomPass) {
       this.bloomPass.strength = p.bloomStrength;
+      this.bloomPass.enabled = this.bloomEnabled;
     }
 
-    // Regenerate sky-matched PMREM environment reflections so car clearcoat mirrors the exact sky!
-    if (this.envTexture) {
-      this.envTexture.dispose();
+    // Cached sky-matched PMREM environment reflections so car clearcoat mirrors the exact sky instantaneously!
+    let cached = this.envCache.get(tod);
+    if (!cached) {
+      cached = createSkyEnvironmentMap(this.renderer, tod);
+      this.envCache.set(tod, cached);
     }
-    this.envTexture = createSkyEnvironmentMap(this.renderer, tod);
-    this.scene.environment = this.envTexture;
+    this.envTexture = cached;
+    this.scene.environment = cached;
   }
 
   public addShake(amount: number): void {
@@ -533,11 +629,26 @@ export class StreetlineRenderer {
     isTitle: boolean,
     isGarage: boolean,
     dt: number,
-    garageFootprint?: GarageVehicleFootprint
+    garageFootprint?: GarageVehicleFootprint,
+    velX?: number,
+    velZ?: number
   ): void {
     this.elapsedTime += dt;
     this.skyMat.uniforms.uTime.value = this.elapsedTime;
     this.skyMesh.position.set(px, 0, pz);
+
+    // Smooth per-district color grading shift
+    if (this.gradingPass) {
+      const tintU = this.gradingPass.uniforms.uDistrictTint.value as THREE.Color;
+      tintU.lerp(this.districtTintTarget, 1 - Math.exp(-2.4 * dt));
+      const curBias = this.gradingPass.uniforms.uExposureBias.value as number;
+      this.gradingPass.uniforms.uExposureBias.value = THREE.MathUtils.damp(
+        curBias,
+        this.districtExposureTarget,
+        2.4,
+        dt
+      );
+    }
 
     // Keep shadow frustum centered near the player for razor-sharp shadows everywhere in Bayshore
     const p = getSkyPalette(this.currentTimeOfDay);
@@ -598,23 +709,38 @@ export class StreetlineRenderer {
     const rx = Math.cos(heading);
     const rz = -Math.sin(heading);
 
-    if (mode === 'hood') {
-      this.targetPos.set(px - bx * 0.35, py + 1.38, pz - bz * 0.35);
-      this.targetLook.set(px - bx * 32, py + 1.12, pz - bz * 32);
-    } else if (mode === 'cinematicDrift') {
-      this.targetPos.set(px + bx * 7.6 + rx * 3.8, py + 2.8, pz + bz * 7.6 + rz * 3.8);
-      this.targetLook.set(px - bx * 8, py + 1.05, pz - bz * 8);
-    } else if (mode === 'chaseFar') {
-      this.targetPos.set(px + bx * 10.6, py + 3.4, pz + bz * 10.6);
-      this.targetLook.set(px - bx * 16, py + 1.1, pz - bz * 16);
-    } else {
-      // Athletic low chase cam matching modern AAA street racers (NFS / Forza Horizon)
-      this.targetPos.set(px + bx * 7.4, py + 2.15, pz + bz * 7.4);
-      this.targetLook.set(px - bx * 18, py + 1.02, pz - bz * 18);
+    // Velocity-aligned drift look-ahead so sweeping slides show the corner apex clearly
+    let lookAheadX = -bx;
+    let lookAheadZ = -bz;
+    let driftLatBias = 0;
+    if (velX !== undefined && velZ !== undefined && Math.abs(speed) > 8) {
+      const vLen = Math.hypot(velX, velZ);
+      if (vLen > 4) {
+        const vxN = velX / vLen;
+        const vzN = velZ / vLen;
+        lookAheadX = THREE.MathUtils.lerp(-bx, vxN, 0.42);
+        lookAheadZ = THREE.MathUtils.lerp(-bz, vzN, 0.42);
+        driftLatBias = THREE.MathUtils.clamp((vxN * rx + vzN * rz) * 2.1, -1.8, 1.8);
+      }
     }
 
-    const kPos = mode === 'hood' ? 24 : 9.0;
-    const kLook = mode === 'hood' ? 28 : 12.5;
+    if (mode === 'hood') {
+      this.targetPos.set(px - bx * 0.35, py + 1.38, pz - bz * 0.35);
+      this.targetLook.set(px + lookAheadX * 32, py + 1.12, pz + lookAheadZ * 32);
+    } else if (mode === 'cinematicDrift') {
+      this.targetPos.set(px + bx * 7.6 + rx * (3.6 + driftLatBias * 0.45), py + 2.75, pz + bz * 7.6 + rz * (3.6 + driftLatBias * 0.45));
+      this.targetLook.set(px + lookAheadX * 10, py + 1.05, pz + lookAheadZ * 10);
+    } else if (mode === 'chaseFar') {
+      this.targetPos.set(px + bx * 10.6 - rx * driftLatBias * 0.35, py + 3.4, pz + bz * 10.6 - rz * driftLatBias * 0.35);
+      this.targetLook.set(px + lookAheadX * 17, py + 1.1, pz + lookAheadZ * 17);
+    } else {
+      // Athletic low chase cam with subtle drift slip framing
+      this.targetPos.set(px + bx * 7.4 - rx * driftLatBias * 0.3, py + 2.15, pz + bz * 7.4 - rz * driftLatBias * 0.3);
+      this.targetLook.set(px + lookAheadX * 19, py + 1.02, pz + lookAheadZ * 19);
+    }
+
+    const kPos = mode === 'hood' ? 24 : 9.2;
+    const kLook = mode === 'hood' ? 28 : 13.0;
     if (this.snapNextCamera) {
       this.camPos.copy(this.targetPos);
       this.camLook.copy(this.targetLook);
@@ -624,17 +750,19 @@ export class StreetlineRenderer {
       this.camLook.lerp(this.targetLook, 1 - Math.exp(-kLook * dt));
     }
 
-    // Decaying trauma^2 camera shake
+    // Decaying trauma^2 camera shake scaled by accessibility shakeIntensity slider
     this.shakeTrauma = Math.max(0, this.shakeTrauma - dt * 2.2);
-    const shake = this.shakeTrauma * this.shakeTrauma * 0.55;
+    const shake = this.shakeTrauma * this.shakeTrauma * 0.55 * this.shakeIntensity;
     const sx = shake > 0.001 ? (Math.random() - 0.5) * shake : 0;
     const sy = shake > 0.001 ? (Math.random() - 0.5) * shake : 0;
 
     this.camera.position.set(this.camPos.x + sx, this.camPos.y + sy, this.camPos.z);
     this.camera.lookAt(this.camLook);
 
-    // Dynamic speed FOV warp + Burst punch
-    const targetFov = 54 + Math.min(20, Math.abs(speed) * 0.24) + (burstActive ? 9 : 0);
+    // Dynamic speed FOV warp + Burst punch (respects accessibility fovPunch toggle)
+    const targetFov = this.fovPunchEnabled
+      ? 54 + Math.min(20, Math.abs(speed) * 0.24) + (burstActive ? 9 : 0)
+      : 56;
     this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 7, dt);
     this.camera.updateProjectionMatrix();
   }
@@ -672,7 +800,9 @@ export class StreetlineRenderer {
   public dispose(): void {
     this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestored);
-    this.envTexture?.dispose();
+    this.envCache.forEach((tex) => tex.dispose());
+    this.envCache.clear();
+    this.envTexture = null;
     this.composer?.dispose();
     this.renderer.dispose();
   }

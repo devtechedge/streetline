@@ -254,6 +254,7 @@ function StreetlineShell() {
           onCycleCamera={() => engineRef.current?.cycleCamera()}
           onToggleCloaked={() => engineRef.current?.toggleCloakedTags()}
           onToggleSpeedUnit={() => engineRef.current?.toggleSpeedUnit()}
+          onToggleMinimalHud={() => engineRef.current?.toggleMinimalHud()}
           onOpenMap={() => {
             setPhase('map');
             engineRef.current?.setPhase('map');

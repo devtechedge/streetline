@@ -274,19 +274,30 @@ export function spawnTrafficCars(world: BayshoreWorld, count = 26): TrafficCar[]
       targetSpeed: 16 + (i % 4) * 2.5,
       segmentIndex: segIdx,
       laneOffset,
+      baseLaneOffset: laneOffset,
       direction: dir,
       color: colors[i % colors.length],
       length: 4.3,
       width: 1.9,
       height: 1.45,
       nearMissCooldown: 0,
+      turnSignal: 0,
+      isBraking: false,
+      panicTimer: 0,
     });
   }
   return cars;
 }
 
-export function stepTrafficCars(traffic: TrafficCar[], world: BayshoreWorld, dt: number): void {
-  for (const car of traffic) {
+export function stepTrafficCars(
+  traffic: TrafficCar[],
+  world: BayshoreWorld,
+  dt: number,
+  player?: VehicleState,
+  pursuitActive = false
+): void {
+  for (let i = 0; i < traffic.length; i++) {
+    const car = traffic[i];
     if (car.nearMissCooldown > 0) car.nearMissCooldown = Math.max(0, car.nearMissCooldown - dt);
     const seg = world.roads[car.segmentIndex % world.roads.length];
     const dx = seg.x2 - seg.x1;
@@ -295,21 +306,100 @@ export function stepTrafficCars(traffic: TrafficCar[], world: BayshoreWorld, dt:
     const nx = dx / len;
     const nz = dz / len;
 
-    car.x += nx * car.direction * car.speed * dt;
-    car.z += nz * car.direction * car.speed * dt;
+    const baseLane = car.baseLaneOffset ?? 5.4 * car.direction;
+    let targetLane = baseLane;
+    let targetSpd = car.targetSpeed;
+    car.isBraking = false;
+
+    // Panic swerving & defensive braking when a fast player or active pursuit approaches
+    if (player) {
+      const pdx = car.x - player.x;
+      const pdz = car.z - player.z;
+      const pDist = Math.hypot(pdx, pdz);
+      const pSpd = Math.abs(player.speed);
+      const threatRange = pursuitActive ? 44 : 30;
+      if (pDist < threatRange && pSpd > 22) {
+        car.panicTimer = 0.85;
+        // Pick lateral side away from player relative to road axis
+        const relLat = (player.x - (seg.x1 + nx * ((player.x - seg.x1) * nx + (player.z - seg.z1) * nz))) * nz
+          - (player.z - (seg.z1 + nz * ((player.x - seg.x1) * nx + (player.z - seg.z1) * nz))) * nx;
+        const dodgeDir = relLat > baseLane ? -1.8 : 1.8;
+        targetLane = Math.max(-8.2, Math.min(8.2, baseLane + dodgeDir));
+        targetSpd = Math.max(8, car.targetSpeed * 0.62);
+        car.isBraking = true;
+      } else if ((car.panicTimer ?? 0) > 0) {
+        car.panicTimer = Math.max(0, (car.panicTimer ?? 0) - dt);
+        car.isBraking = (car.panicTimer ?? 0) > 0.35;
+      }
+    }
+
+    // Smooth speed & lane adjustment
+    car.speed += (targetSpd - car.speed) * Math.min(1, dt * 4.5);
+    car.laneOffset += (targetLane - car.laneOffset) * Math.min(1, dt * 4.2);
+
+    const prevProj = (car.x - seg.x1) * nx + (car.z - seg.z1) * nz;
+    const nextProj = prevProj + car.direction * car.speed * dt;
+    car.x = seg.x1 + nx * nextProj + nz * car.laneOffset;
+    car.z = seg.z1 + nz * nextProj - nx * car.laneOffset;
     car.heading = Math.atan2(-nx * car.direction, -nz * car.direction);
 
-    const proj = (car.x - seg.x1) * nx + (car.z - seg.z1) * nz;
-    if (proj > len - 12 || proj < 12) {
-      car.direction = car.direction === 1 ? -1 : 1;
-      const clampedProj = Math.max(14, Math.min(len - 14, proj));
-      const newLane = 5.4 * car.direction;
-      car.x = seg.x1 + nx * clampedProj + nz * newLane;
-      car.z = seg.z1 + nz * clampedProj - nx * newLane;
-      car.laneOffset = newLane;
+    // Signal intent near segment ends
+    const distToEnd = car.direction === 1 ? len - nextProj : nextProj;
+    if (distToEnd < 38) {
+      car.turnSignal = i % 2 === 0 ? 1 : -1;
+      car.speed = Math.max(10, car.speed - dt * 2.5);
+    } else if ((car.panicTimer ?? 0) <= 0) {
+      car.turnSignal = 0;
     }
-    const t = Math.max(0, Math.min(1, proj / len));
-    car.y = seg.y1 + (seg.y2 - seg.y1) * t;
+
+    if (nextProj > len - 12 || nextProj < 12) {
+      // Look for a connected road segment near this endpoint for natural city turns
+      const endX = nextProj > len - 12 ? seg.x2 : seg.x1;
+      const endZ = nextProj > len - 12 ? seg.z2 : seg.z1;
+      let turned = false;
+      const candidates: Array<{ idx: number; dir: 1 | -1 }> = [];
+      for (let ri = 0; ri < world.roads.length; ri++) {
+        if (ri === car.segmentIndex) continue;
+        const r = world.roads[ri];
+        if (Math.hypot(r.x1 - endX, r.z1 - endZ) < 42) candidates.push({ idx: ri, dir: 1 });
+        else if (Math.hypot(r.x2 - endX, r.z2 - endZ) < 42) candidates.push({ idx: ri, dir: -1 });
+      }
+      if (candidates.length > 0) {
+        const pick = candidates[(i + Math.floor(Math.abs(endX + endZ))) % candidates.length];
+        const nextSeg = world.roads[pick.idx];
+        const ndx = nextSeg.x2 - nextSeg.x1;
+        const ndz = nextSeg.z2 - nextSeg.z1;
+        const nLen = Math.max(1, Math.hypot(ndx, ndz));
+        const nnx = ndx / nLen;
+        const nnz = ndz / nLen;
+        const newLane = 5.4 * pick.dir;
+        const startProj = pick.dir === 1 ? 14 : nLen - 14;
+        car.segmentIndex = pick.idx;
+        car.direction = pick.dir;
+        car.baseLaneOffset = newLane;
+        car.laneOffset = newLane;
+        car.x = nextSeg.x1 + nnx * startProj + nnz * newLane;
+        car.z = nextSeg.z1 + nnz * startProj - nnx * newLane;
+        car.heading = Math.atan2(-nnx * pick.dir, -nnz * pick.dir);
+        car.y = nextSeg.y1 + (nextSeg.y2 - nextSeg.y1) * (startProj / nLen);
+        car.turnSignal = 0;
+        turned = true;
+      }
+
+      if (!turned) {
+        car.direction = car.direction === 1 ? -1 : 1;
+        const clampedProj = Math.max(14, Math.min(len - 14, nextProj));
+        const newLane = 5.4 * car.direction;
+        car.baseLaneOffset = newLane;
+        car.laneOffset = newLane;
+        car.x = seg.x1 + nx * clampedProj + nz * newLane;
+        car.z = seg.z1 + nz * clampedProj - nx * newLane;
+        car.turnSignal = 0;
+      }
+    } else {
+      const t = Math.max(0, Math.min(1, nextProj / len));
+      car.y = seg.y1 + (seg.y2 - seg.y1) * t;
+    }
   }
 }
 
@@ -396,6 +486,10 @@ export interface PursuitStepOutput {
   busted: boolean;
   spawnedRoadblock: RoadblockDef | null;
   deployedSpike: SpikeStripHazard | null;
+  spikeTelegraph: { x: number; z: number } | null;
+  empTelegraph: { x: number; z: number } | null;
+  chopperSweepX: number;
+  chopperSweepZ: number;
 }
 
 export function stepPursuitSystem(
@@ -407,14 +501,18 @@ export function stepPursuitSystem(
   roadblocks: RoadblockDef[],
   dt: number,
   seq: number,
-  forcePursuit = false
+  forcePursuit = false,
+  simTime?: number
 ): PursuitStepOutput {
   let fsmChanged: CopFsmState | null = null;
   let evadedBonus = 0;
   let busted = false;
   let spawnedRoadblock: RoadblockDef | null = null;
   let deployedSpike: SpikeStripHazard | null = null;
+  let spikeTelegraph: { x: number; z: number } | null = null;
+  let empTelegraph: { x: number; z: number } | null = null;
 
+  const tSim = simTime ?? seq * dt;
   const prevFsm = pursuit.fsm;
 
   // Update active roadblocks TTL
@@ -423,13 +521,14 @@ export function stepPursuitSystem(
     if (roadblocks[i].ttl <= 0) roadblocks.splice(i, 1);
   }
 
-  // Heat 5 Chopper spotlight tracking (blocked when player is under overpass/cover!)
+  // Heat 5 Chopper spotlight sweeping search pattern (blocked when player is under overpass/cover!)
   pursuit.spotterActive = pursuit.heat >= 5 && (pursuit.fsm === 'pursuit' || pursuit.fsm === 'cooldown');
   pursuit.chopperBeamOnPlayer = false;
+  const chopperSweepX = player.x + Math.sin(tSim * 0.9) * (Math.abs(player.speed) > 74 ? 26 : 6);
+  const chopperSweepZ = player.z + Math.cos(tSim * 0.65) * (Math.abs(player.speed) > 74 ? 22 : 5);
   if (pursuit.spotterActive && !player.underCover) {
-    // Chopper sweeps slowly and keeps lock if player stays exposed in open road at moderate speed
-    const chopperDist = Math.abs(player.speed) > 76 ? 35 : 8;
-    if (chopperDist < 24) {
+    const chopperDist = Math.hypot(chopperSweepX - player.x, chopperSweepZ - player.z);
+    if (chopperDist < 16) {
       pursuit.chopperBeamOnPlayer = true;
     }
   }
@@ -507,8 +606,14 @@ export function stepPursuitSystem(
       input.brake = Math.abs(angleDiff) > 1.5 && cop.vehicle.speed > 20 ? 0.6 : 0;
       input.nitrous = dist > 55 && Math.abs(angleDiff) < 0.25 && avoid.danger < 0.2;
 
-      // Heat 4+ Spike Strip deployment ahead of player
+      // Heat 4+ Spike Strip deployment with pre-arm ground telegraph
       cop.spikeCooldown = Math.max(0, cop.spikeCooldown - dt);
+      if (pursuit.heat >= 4 && cop.spikeCooldown > 0 && cop.spikeCooldown < 1.1 && dist < 50 && dot < 0.25) {
+        spikeTelegraph = {
+          x: cop.vehicle.x + Math.sin(cop.vehicle.heading) * 4.5,
+          z: cop.vehicle.z + Math.cos(cop.vehicle.heading) * 4.5,
+        };
+      }
       if (pursuit.heat >= 4 && !deployedSpike && cop.spikeCooldown <= 0 && dist < 38 && dist > 14 && dot < 0.2) {
         cop.spikeCooldown = 18;
         const hazard: SpikeStripHazard = {
@@ -524,9 +629,24 @@ export function stepPursuitSystem(
         spikeHazards.push(hazard);
         deployedSpike = hazard;
       }
+
+      // Heat 3+ Interceptor / Undercover EMP pre-arm telegraph when close
+      cop.empCooldown = Math.max(0, cop.empCooldown - dt);
+      if ((cop.type === 'interceptor' || cop.type === 'undercover') && pursuit.heat >= 3 && dist < 30) {
+        if (cop.empCooldown > 0 && cop.empCooldown < 1.35) {
+          empTelegraph = { x: cop.vehicle.x, z: cop.vehicle.z };
+        } else if (cop.empCooldown <= 0) {
+          cop.empCooldown = 16;
+          empTelegraph = { x: cop.vehicle.x, z: cop.vehicle.z };
+          // Apply light emp slowdown pulse
+          player.vx *= 0.88;
+          player.vz *= 0.88;
+        }
+      }
     } else {
-      // Gentle patrol orbit around downtown avenue
-      const t = (Date.now() * 0.00018 + parseInt(cop.id.replace(/\D/g, ''), 10) * 1.1) % (Math.PI * 2);
+      // Deterministic sim-time patrol orbit around Bayshore avenues (zero Date.now()!)
+      const copIdx = parseInt(cop.id.replace(/\D/g, ''), 10) || 0;
+      const t = (tSim * 0.14 + copIdx * 1.1) % (Math.PI * 2);
       const px = Math.cos(t) * 420;
       const pz = Math.sin(t) * 420;
       const { steer } = computeSteerToward(cop.vehicle, px, pz);
@@ -534,9 +654,11 @@ export function stepPursuitSystem(
       input.throttle = cop.vehicle.speed < 18 ? 0.55 : 0.2;
     }
 
-    // Reposition wayward cops smoothly when far behind during active pursuit
+    // Deterministic catch-up reposition when far behind during active pursuit
     if (pursuit.fsm === 'pursuit' && dist > 380) {
-      const ang = player.heading + Math.PI + (Math.random() - 0.5) * 0.5;
+      const copIdx = parseInt(cop.id.replace(/\D/g, ''), 10) || 0;
+      const jitter = Math.sin(seq * 0.37 + copIdx * 2.1) * 0.25;
+      const ang = player.heading + Math.PI + jitter;
       cop.vehicle.x = player.x - Math.sin(ang) * 165;
       cop.vehicle.z = player.z - Math.cos(ang) * 165;
       cop.vehicle.heading = player.heading;
@@ -547,8 +669,8 @@ export function stepPursuitSystem(
     stepVehiclePhysics(cop.vehicle, spec, stats, input, world, dt, false, false);
   }
 
-  // Heat 4+ Roadblock spawner
-  if (pursuit.heat >= 4 && pursuit.fsm === 'pursuit' && roadblocks.length < 2 && Math.random() < dt * 0.06) {
+  // Heat 4+ Roadblock spawner (deterministic cadence)
+  if (pursuit.heat >= 4 && pursuit.fsm === 'pursuit' && roadblocks.length < 2 && seq % 900 === 450) {
     const rbX = player.x - Math.sin(player.heading) * 170;
     const rbZ = player.z - Math.cos(player.heading) * 170;
     const rb: RoadblockDef = {
@@ -556,7 +678,7 @@ export function stepPursuitSystem(
       x: rbX,
       z: rbZ,
       heading: player.heading,
-      gapOffset: (Math.random() > 0.5 ? 1 : -1) * 5.2,
+      gapOffset: ((seq / 900) % 2 === 0 ? 1 : -1) * 5.2,
       ttl: 28,
     };
     roadblocks.push(rb);
@@ -625,5 +747,9 @@ export function stepPursuitSystem(
     busted,
     spawnedRoadblock,
     deployedSpike,
+    spikeTelegraph,
+    empTelegraph,
+    chopperSweepX,
+    chopperSweepZ,
   };
 }

@@ -24,6 +24,10 @@ export type GraphicsQuality = 'auto' | 'low' | 'medium' | 'high';
 
 export type SpeedUnit = 'kmh' | 'mph';
 
+export type TransmissionMode = 'auto' | 'manual';
+
+export type SurfaceKind = 'tarmac' | 'wet' | 'dust' | 'concrete' | 'cobble';
+
 export type VehicleTier = 'B' | 'A' | 'A+' | 'S' | 'S+';
 
 export type DriveTrain = 'FWD' | 'RWD' | 'AWD';
@@ -221,6 +225,12 @@ export interface VehicleState {
   lastSafeHeading: number;
   exhaustPop: number;     // >0 triggers backfire visual
   distanceTraveled: number;
+  surfaceKind?: SurfaceKind;
+  loadTransferLong?: number; // -1 braking nose dive .. +1 launch squat
+  loadTransferLat?: number;  // -1 left .. +1 right roll load
+  brakeHeat?: number;        // 0..1 rotor glow intensity
+  revLimiterCut?: number;    // >0 when bouncing rev limiter
+  shiftClunkTimer?: number;  // >0 after manual/auto shift
 }
 
 export type DistrictId = 'downtown' | 'highway' | 'docks' | 'canals' | 'hills';
@@ -359,6 +369,10 @@ export interface TrafficCar {
   width: number;
   height: number;
   nearMissCooldown: number;
+  turnSignal?: -1 | 0 | 1;
+  isBraking?: boolean;
+  panicTimer?: number;
+  baseLaneOffset?: number;
 }
 
 export interface CopUnit {
@@ -520,6 +534,9 @@ export interface ContractDef {
 export interface GameSettings {
   graphics: GraphicsQuality;
   speedUnit: SpeedUnit;
+  transmissionMode: TransmissionMode;
+  shiftUpKey: string;
+  shiftDownKey: string;
   masterVolume: number;
   sfxVolume: number;
   musicVolume: number;
@@ -527,6 +544,11 @@ export interface GameSettings {
   cameraMode: CameraMode;
   cloakedTags: boolean;
   timeOfDay: TimeOfDay;
+  shakeIntensity: number; // 0..1
+  fovPunch: boolean;
+  colorblindSafe: boolean;
+  bloomEnabled: boolean;
+  minimalHud: boolean;
 }
 
 export interface SaveDataV1 {
@@ -554,7 +576,7 @@ export interface MinimapBlip {
   x: number;
   z: number;
   heading?: number;
-  kind: 'player' | 'rival' | 'cop' | 'traffic' | 'gas' | 'safehouse' | 'lockup' | 'lockupFree' | 'truck' | 'checkpoint' | 'event' | 'spike';
+  kind: 'player' | 'rival' | 'cop' | 'traffic' | 'gas' | 'safehouse' | 'lockup' | 'lockupFree' | 'truck' | 'checkpoint' | 'event' | 'spike' | 'speedTrap' | 'driftZone' | 'billboard' | 'crate';
   alert?: boolean;
   color?: string;
 }
@@ -590,8 +612,14 @@ export interface HudSnapshot {
   playerZ: number;
   playerHeading: number;
   speedUnit: SpeedUnit;
+  transmissionMode: TransmissionMode;
   cameraMode: CameraMode;
   cloakedTags: boolean;
+  shakeIntensity: number;
+  fovPunch: boolean;
+  colorblindSafe: boolean;
+  minimalHud: boolean;
+  surfaceKind: SurfaceKind;
   tech: PursuitTechSlotState[];
   activeEvent: ActiveEventHud | null;
   popups: ComboPopup[];

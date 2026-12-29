@@ -165,3 +165,38 @@ test('panel light/dark theme toggle persists and photo/remap controls render', a
   await expect(page.getByRole('button', { name: /record clip/i })).toBeVisible();
   expect(errors).toEqual([]);
 });
+
+test('minimal HUD toggle, transmission mode persistence, and garage rev preview work', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+
+  await page.goto('/?autostart=1');
+  await expect(page.getByRole('button', { name: 'Open City Map' })).toBeVisible({ timeout: 60_000 });
+
+  // Toggle Minimal HUD on and back off
+  await page.getByRole('button', { name: 'Toggle Minimal HUD' }).click();
+  await expect(page.getByRole('button', { name: 'Show Full HUD' })).toBeVisible();
+  await page.getByRole('button', { name: 'Show Full HUD' }).click();
+  await expect(page.getByRole('button', { name: 'Toggle Minimal HUD' })).toBeVisible();
+
+  // Switch transmission to Manual in Map -> Settings and verify localStorage persistence
+  await page.getByRole('button', { name: 'Open City Map' }).click();
+  await page.getByRole('button', { name: /settings/i }).click();
+  await page.getByTestId('transmission-manual').click();
+  await expect(page.getByTestId('remap-shiftUpKey')).toBeVisible();
+  const storedTx = await page.evaluate(() => {
+    const raw = window.localStorage.getItem('streetline_overdrive_save_v1');
+    return raw ? (JSON.parse(raw) as { settings: { transmissionMode: string } }).settings.transmissionMode : '';
+  });
+  expect(storedTx).toBe('manual');
+
+  // Verify Garage Exhaust Rev button renders cleanly without errors
+  await page.goto('/');
+  await expect(page.locator('[data-start="true"]')).toBeVisible({ timeout: 60_000 });
+  await page.getByRole('button', { name: /garage/i }).first().click();
+  await expect(page.getByRole('button', { name: /back to streets/i })).toBeVisible({ timeout: 15_000 });
+  await page.getByRole('button', { name: /exhaust/i }).click();
+  await expect(page.getByRole('button', { name: /rev exhaust note/i })).toBeVisible();
+  await page.getByRole('button', { name: /rev exhaust note/i }).click();
+  expect(errors).toEqual([]);
+});

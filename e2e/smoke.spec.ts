@@ -257,8 +257,8 @@ test('career qualifier banner, rival side-bet dropdown, and radio station persis
   const sideBetSelect = page.getByLabel('Select rival side-bet');
   await expect(sideBetSelect).toBeVisible();
   const optionsText = await sideBetSelect.locator('option').allTextContents();
-  expect(optionsText.some((t) => t.includes('Kenji K.') && t.includes('Solara SC'))).toBe(true);
-  expect(optionsText.some((t) => t.includes('Nova D.') && t.includes('Aegis Hyper'))).toBe(true);
+  expect(optionsText.some((t) => t.includes('Koda V.') && t.includes('Volta RS-3'))).toBe(true);
+  expect(optionsText.some((t) => t.includes('Nova D.') && t.includes('Corteza V10'))).toBe(true);
 
   // Radio station selector persists in localStorage
   await page.getByRole('button', { name: /settings/i }).click();

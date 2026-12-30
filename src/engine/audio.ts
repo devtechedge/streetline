@@ -1,4 +1,4 @@
-import { BurstChimePack, ExhaustTune, SurfaceKind, VehicleArchetype } from '../core/types';
+import { BurstChimePack, ExhaustTune, RadioStationId, SurfaceKind, VehicleArchetype } from '../core/types';
 
 function makeSoftClipCurve(amount = 1.6, samples = 256): Float32Array<ArrayBuffer> {
   const curve = new Float32Array(new ArrayBuffer(samples * 4));
@@ -32,16 +32,38 @@ function makeReverbImpulseResponse(ctx: AudioContext, durationSec = 1.15, decay 
   return buffer;
 }
 
-const MUSIC_TRACKS = [
-  // Synthwave drive
-  [55, 55, 65.4, 55, 73.4, 55, 65.4, 49],
-  // Phonk drift bass
-  [41.2, 41.2, 49, 41.2, 55, 55, 49, 36.7],
-  // Midnight overdrive
-  [65.4, 65.4, 73.4, 82.4, 98, 82.4, 73.4, 65.4],
-];
+const MUSIC_TRACKS: Record<Exclude<RadioStationId, 'off'>, { label: string; stepSec: number; bass: number[]; leadMul: number[]; wave: OscillatorType }> = {
+  synth: {
+    label: 'BAYSHORE SYNTH',
+    stepSec: 0.128,
+    bass: [55, 55, 65.4, 55, 73.4, 55, 65.4, 49],
+    leadMul: [4, 3, 4, 3.75],
+    wave: 'square',
+  },
+  phonk: {
+    label: 'MIDNIGHT PHONK',
+    stepSec: 0.118,
+    bass: [41.2, 41.2, 49, 41.2, 55, 55, 49, 36.7],
+    leadMul: [3, 3.55, 3, 4],
+    wave: 'sawtooth',
+  },
+  breakbeat: {
+    label: 'DOCKYARD BREAKS',
+    stepSec: 0.106,
+    bass: [65.4, 65.4, 73.4, 82.4, 98, 82.4, 73.4, 65.4],
+    leadMul: [2, 3, 4, 3],
+    wave: 'triangle',
+  },
+};
 
-const MUSIC_STEP_SEC = 0.128;
+export const RADIO_STATION_ORDER: RadioStationId[] = ['synth', 'phonk', 'breakbeat', 'off'];
+export const RADIO_STATION_LABELS: Record<RadioStationId, string> = {
+  synth: 'Bayshore Synth',
+  phonk: 'Midnight Phonk',
+  breakbeat: 'Dockyard Breaks',
+  off: 'Radio Off',
+};
+
 const MUSIC_LOOKAHEAD_SEC = 0.12;
 const MUSIC_TICK_MS = 25;
 
@@ -91,10 +113,15 @@ export class ProceduralAudioEngine {
   private musicNextNoteTime = 0;
   private musicStep = 0;
   private musicTrackIndex = 0;
+  private radioStation: RadioStationId = 'synth';
   private musicIntensity = 0.25;
   private musicPursuit = false;
+  private cabinFilter: BiquadFilterNode | null = null;
+  private cabinMuffled = false;
   private archetype: VehicleArchetype = 'coupe';
   private unlocked = false;
+  private userGestureSeen = false;
+  private pendingUnlock = false;
   private muted = false;
   private masterVol = 0.72;
   private sfxVol = 0.85;
@@ -104,8 +131,27 @@ export class ProceduralAudioEngine {
   private prevRpm = 0;
   private revTimers: number[] = [];
 
-  public unlock(): void {
-    if (this.unlocked || typeof window === 'undefined') return;
+  public registerUserGesture(): void {
+    this.userGestureSeen = true;
+    if (this.pendingUnlock || !this.unlocked) {
+      this.pendingUnlock = false;
+      this.unlock(true);
+    } else if (this.ctx && this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => {});
+    }
+  }
+
+  public unlock(fromGesture = false): void {
+    if (fromGesture) this.userGestureSeen = true;
+    if (!this.userGestureSeen) {
+      // Defer AudioContext creation until a real user gesture to avoid Chromium autoplay warnings
+      this.pendingUnlock = true;
+      return;
+    }
+    if (this.unlocked || typeof window === 'undefined') {
+      if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
+      return;
+    }
     const AC = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AC) return;
 
@@ -113,8 +159,13 @@ export class ProceduralAudioEngine {
       const ctx = new AC();
       this.ctx = ctx;
 
-      // Mastering bus: sfx + music -> masterGain -> soft-clipper -> compressor -> destination
+      // Mastering bus: sfx + music -> masterGain -> cabinFilter -> soft-clipper -> compressor -> destination
       this.masterGain = ctx.createGain();
+      this.cabinFilter = ctx.createBiquadFilter();
+      this.cabinFilter.type = 'lowpass';
+      this.cabinFilter.frequency.value = this.cabinMuffled ? 2600 : 19000;
+      this.cabinFilter.Q.value = 0.7;
+
       this.masterClipper = ctx.createWaveShaper();
       this.masterClipper.curve = makeSoftClipCurve(1.45, 256);
       this.masterClipper.oversample = '2x';
@@ -131,7 +182,8 @@ export class ProceduralAudioEngine {
 
       this.sfxGain.connect(this.masterGain);
       this.musicGain.connect(this.masterGain);
-      this.masterGain.connect(this.masterClipper);
+      this.masterGain.connect(this.cabinFilter);
+      this.cabinFilter.connect(this.masterClipper);
       this.masterClipper.connect(this.masterCompressor);
       this.masterCompressor.connect(ctx.destination);
 
@@ -325,23 +377,51 @@ export class ProceduralAudioEngine {
     this.musicGain.gain.setTargetAtTime(this.musicVol * 0.28, now, 0.05);
   }
 
+  public setRadioStation(station: RadioStationId): void {
+    this.radioStation = station;
+    const idx = RADIO_STATION_ORDER.indexOf(station);
+    if (idx >= 0 && idx < 3) this.musicTrackIndex = idx;
+  }
+
+  public getRadioStation(): RadioStationId {
+    return this.radioStation;
+  }
+
+  public cycleRadioStation(): RadioStationId {
+    const idx = RADIO_STATION_ORDER.indexOf(this.radioStation);
+    const next = RADIO_STATION_ORDER[(idx + 1) % RADIO_STATION_ORDER.length];
+    this.setRadioStation(next);
+    return next;
+  }
+
+  public setCabinMuffled(muffled: boolean): void {
+    this.cabinMuffled = muffled;
+    if (this.cabinFilter && this.ctx) {
+      this.cabinFilter.frequency.setTargetAtTime(muffled ? 2500 : 19000, this.ctx.currentTime, 0.09);
+    }
+  }
+
   public nextTrack(): number {
-    this.musicTrackIndex = (this.musicTrackIndex + 1) % MUSIC_TRACKS.length;
+    this.cycleRadioStation();
     return this.musicTrackIndex;
   }
 
   private scheduleMusicStep(noteTime: number, stepIdx: number): void {
-    if (!this.ctx || !this.musicGain) return;
-    const bass = MUSIC_TRACKS[this.musicTrackIndex][stepIdx % 8];
+    if (!this.ctx || !this.musicGain || this.radioStation === 'off') return;
+    const track = MUSIC_TRACKS[this.radioStation];
+    const bass = track.bass[stepIdx % 8];
     const step = stepIdx % 16;
 
-    // Kick on 0, 4, 8, 12
-    if (step % 4 === 0) {
+    // Kick (syncopated breakbeat pattern for Dockyard Breaks)
+    const kickHit = this.radioStation === 'breakbeat'
+      ? (step === 0 || step === 6 || step === 10)
+      : (step % 4 === 0);
+    if (kickHit) {
       const kick = this.ctx.createOscillator();
       const kg = this.ctx.createGain();
-      kick.frequency.setValueAtTime(135, noteTime);
+      kick.frequency.setValueAtTime(this.radioStation === 'phonk' ? 150 : 135, noteTime);
       kick.frequency.exponentialRampToValueAtTime(42, noteTime + 0.14);
-      kg.gain.setValueAtTime(0.32, noteTime);
+      kg.gain.setValueAtTime(this.musicPursuit ? 0.36 : 0.3, noteTime);
       kg.gain.exponentialRampToValueAtTime(0.001, noteTime + 0.18);
       kick.connect(kg);
       kg.connect(this.musicGain);
@@ -349,15 +429,15 @@ export class ProceduralAudioEngine {
       kick.stop(noteTime + 0.2);
     }
 
-    // Snappy offbeat hat
-    if (step % 2 === 1 && this.noiseBuffer) {
+    // Snappy offbeat hat (+ extra 16th hats during Heat 3+ pursuits)
+    if ((step % 2 === 1 || (this.musicPursuit && step % 4 === 2)) && this.noiseBuffer) {
       const hat = this.ctx.createBufferSource();
       hat.buffer = this.noiseBuffer;
       const hf = this.ctx.createBiquadFilter();
       hf.type = 'highpass';
-      hf.frequency.value = 6500;
+      hf.frequency.value = this.radioStation === 'phonk' ? 5200 : 6800;
       const hg = this.ctx.createGain();
-      hg.gain.setValueAtTime(0.06, noteTime);
+      hg.gain.setValueAtTime(this.musicPursuit ? 0.085 : 0.055, noteTime);
       hg.gain.exponentialRampToValueAtTime(0.001, noteTime + 0.045);
       hat.connect(hf);
       hf.connect(hg);
@@ -370,10 +450,10 @@ export class ProceduralAudioEngine {
     const osc = this.ctx.createOscillator();
     const bf = this.ctx.createBiquadFilter();
     const bg = this.ctx.createGain();
-    osc.type = this.musicTrackIndex === 1 ? 'sawtooth' : 'square';
+    osc.type = track.wave;
     osc.frequency.setValueAtTime(bass * (step % 2 === 0 ? 1 : 2), noteTime);
     bf.type = 'lowpass';
-    bf.frequency.setValueAtTime(step % 4 === 0 ? 680 : 380, noteTime);
+    bf.frequency.setValueAtTime((step % 4 === 0 ? 680 : 380) + (this.musicPursuit ? 280 : 0), noteTime);
     bg.gain.setValueAtTime(0.11, noteTime);
     bg.gain.exponentialRampToValueAtTime(0.001, noteTime + 0.15);
     osc.connect(bf);
@@ -383,13 +463,13 @@ export class ProceduralAudioEngine {
     osc.stop(noteTime + 0.16);
 
     // Adaptive multi-stem arp/lead fading in at high speed, Burst, Heat or Lockdown
-    if ((this.musicIntensity > 0.48 || this.musicPursuit) && step % 2 === 0) {
+    if ((this.musicIntensity > 0.45 || this.musicPursuit) && step % 2 === 0) {
       const arp = this.ctx.createOscillator();
       const ag = this.ctx.createGain();
-      const arpMul = this.musicPursuit ? (step % 4 === 0 ? 4 : 3.75) : (step % 4 === 0 ? 4 : 3);
+      const mul = track.leadMul[(step >> 1) % track.leadMul.length];
       arp.type = this.musicPursuit ? 'sawtooth' : 'triangle';
-      arp.frequency.setValueAtTime(bass * arpMul, noteTime);
-      const leadVol = (this.musicPursuit ? 0.06 : 0.045) * Math.max(0.35, this.musicIntensity);
+      arp.frequency.setValueAtTime(bass * mul, noteTime);
+      const leadVol = (this.musicPursuit ? 0.065 : 0.042) * Math.max(0.35, this.musicIntensity);
       ag.gain.setValueAtTime(leadVol, noteTime);
       ag.gain.exponentialRampToValueAtTime(0.001, noteTime + 0.11);
       arp.connect(ag);
@@ -414,9 +494,10 @@ export class ProceduralAudioEngine {
         if (this.musicNextNoteTime < now - 0.1) {
           this.musicNextNoteTime = now + 0.04;
         }
+        const stepSec = this.radioStation === 'off' ? 0.25 : MUSIC_TRACKS[this.radioStation].stepSec;
         while (this.musicNextNoteTime < now + MUSIC_LOOKAHEAD_SEC) {
           this.scheduleMusicStep(this.musicNextNoteTime, this.musicStep);
-          this.musicNextNoteTime += MUSIC_STEP_SEC;
+          this.musicNextNoteTime += stepSec;
           this.musicStep++;
         }
       }
@@ -602,7 +683,7 @@ export class ProceduralAudioEngine {
   }
 
   public previewRev(exhaust: ExhaustTune): void {
-    this.unlock();
+    this.unlock(true);
     if (!this.ctx || !this.sfxGain || this.muted) return;
     const now = this.ctx.currentTime;
     const baseHz = 45 + exhaust.basePitch * 75;
@@ -687,6 +768,43 @@ export class ProceduralAudioEngine {
     g.connect(this.sfxGain);
     o.start(now);
     o.stop(now + 0.12);
+  }
+
+  /** Synthesized police dispatch squelch + radio chirp (zero downloads/TTS). */
+  public playDispatchChatter(kind: 'heat' | 'roadblock' | 'chopper' = 'heat'): void {
+    if (!this.ctx || !this.sfxGain || !this.noiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
+    const squelch = this.ctx.createBufferSource();
+    squelch.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = kind === 'chopper' ? 1950 : kind === 'roadblock' ? 1320 : 1620;
+    bp.Q.value = 3.6;
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(0.001, now);
+    ng.gain.linearRampToValueAtTime(0.075, now + 0.015);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    squelch.connect(bp);
+    bp.connect(ng);
+    ng.connect(this.sfxGain);
+    squelch.start(now);
+    squelch.stop(now + 0.18);
+
+    // Double short-wave tone chirp
+    const freqs = kind === 'roadblock' ? [980, 740] : kind === 'chopper' ? [1560, 1280] : [1180, 1480];
+    freqs.forEach((f, i) => {
+      if (!this.ctx || !this.sfxGain) return;
+      const o = this.ctx.createOscillator();
+      const og = this.ctx.createGain();
+      o.type = 'triangle';
+      o.frequency.setValueAtTime(f, now + 0.02 + i * 0.055);
+      og.gain.setValueAtTime(0.05, now + 0.02 + i * 0.055);
+      og.gain.exponentialRampToValueAtTime(0.001, now + 0.07 + i * 0.055);
+      o.connect(og);
+      og.connect(this.sfxGain);
+      o.start(now + 0.02 + i * 0.055);
+      o.stop(now + 0.08 + i * 0.055);
+    });
   }
 
   public playCrash(intensity = 0.7): void {

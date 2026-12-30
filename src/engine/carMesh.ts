@@ -25,6 +25,12 @@ export interface VehicleMeshBundle {
   headlightCones: THREE.Mesh[];
   esfDome?: THREE.Mesh;
   wrapTexture?: THREE.CanvasTexture;
+  bodyMat?: THREE.MeshPhysicalMaterial;
+  glassMat?: THREE.MeshPhysicalMaterial;
+  baseRoughness?: number;
+  baseClearcoat?: number;
+  baseGlassRoughness?: number;
+  baseBodyPosY?: number;
 }
 
 // Shared procedural assets cached lazily across vehicles
@@ -1137,7 +1143,46 @@ export function buildVehicleMesh(
     headlightCones,
     esfDome,
     wrapTexture,
+    bodyMat,
+    glassMat,
+    baseRoughness: bodyMat.roughness,
+    baseClearcoat: bodyMat.clearcoat,
+    baseGlassRoughness: glassMat.roughness,
+    baseBodyPosY: bodyPivot.position.y,
   };
+}
+
+/**
+ * Applies real-time visual wear & tear mapped to vehicle HP ratio (0..1):
+ * matte scuff roughness, clearcoat loss, frosted/cracked windshield tint, headlight flicker, and subtle skew.
+ */
+export function applyVehicleDamageVisuals(
+  bundle: VehicleMeshBundle,
+  hpRatio: number,
+  simTime: number
+): void {
+  const ratio = Math.max(0, Math.min(1, hpRatio));
+  const dmg = 1 - ratio;
+  if (bundle.bodyMat) {
+    const baseR = bundle.baseRoughness ?? 0.2;
+    const baseCC = bundle.baseClearcoat ?? 0.9;
+    bundle.bodyMat.roughness = Math.min(0.88, baseR + dmg * 0.56);
+    bundle.bodyMat.clearcoat = Math.max(0.08, baseCC * (1 - dmg * 0.85));
+  }
+  if (bundle.glassMat) {
+    const baseGR = bundle.baseGlassRoughness ?? 0.08;
+    bundle.glassMat.roughness = Math.min(0.65, baseGR + (dmg > 0.35 ? (dmg - 0.35) * 0.72 : 0));
+  }
+  if (bundle.headlightCones.length > 0 && ratio < 0.42) {
+    // Flicker one headlight erratically below 42% HP
+    const flicker = Math.sin(simTime * 31) * Math.sin(simTime * 13) > -0.15;
+    if (bundle.headlightCones[0]) {
+      bundle.headlightCones[0].visible = bundle.headlightCones[0].visible && flicker;
+    }
+  }
+  if (dmg > 0.28) {
+    bundle.bodyPivot.rotation.z += Math.sin(simTime * 2) * 0.002 * dmg + dmg * 0.024;
+  }
 }
 
 export function buildExtractionTruckMesh(): THREE.Group {

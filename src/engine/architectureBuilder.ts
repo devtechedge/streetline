@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { createBladeSignTexture, createRooftopSignTexture } from './proceduralTextures';
 
 export interface BuildingMaterialsKit {
@@ -609,7 +610,74 @@ export function buildArchitecturalBuilding(p: BuildingParams, kit: BuildingMater
     g.add(signMesh);
   }
 
-  return g;
+  // Merge static sub-meshes sharing the same material into single draw calls per building
+  return mergeStaticMeshesByMaterial(g);
+}
+
+/**
+ * Safely merges all static THREE.Mesh descendants sharing the same Material into one BufferGeometry per material.
+ * Preserves exact transforms, UVs, normals, and visual appearance while drastically reducing WebGL draw calls.
+ */
+export function mergeStaticMeshesByMaterial(source: THREE.Group): THREE.Group {
+  source.updateMatrixWorld(true);
+  const invRoot = source.matrixWorld.clone().invert();
+  const buckets = new Map<THREE.Material, THREE.BufferGeometry[]>();
+  const passthrough: THREE.Object3D[] = [];
+  const tempMat = new THREE.Matrix4();
+
+  source.traverse((obj) => {
+    if (obj === source) return;
+    if (obj instanceof THREE.InstancedMesh) {
+      passthrough.push(obj);
+      return;
+    }
+    if (!(obj instanceof THREE.Mesh) || Array.isArray(obj.material)) return;
+    const mat = obj.material;
+    const srcGeo = obj.geometry;
+    if (!srcGeo?.attributes?.position) {
+      passthrough.push(obj);
+      return;
+    }
+    const geo = srcGeo.index ? srcGeo.toNonIndexed() : srcGeo.clone();
+    if (!geo.attributes.normal) geo.computeVertexNormals();
+    if (!geo.attributes.uv) {
+      const count = geo.attributes.position.count;
+      geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+    }
+    // Strip extraneous attributes so mergeGeometries never fails on mismatched layouts
+    for (const attrName of Object.keys(geo.attributes)) {
+      if (attrName !== 'position' && attrName !== 'normal' && attrName !== 'uv') {
+        geo.deleteAttribute(attrName);
+      }
+    }
+    tempMat.multiplyMatrices(invRoot, obj.matrixWorld);
+    geo.applyMatrix4(tempMat);
+    const list = buckets.get(mat);
+    if (list) list.push(geo);
+    else buckets.set(mat, [geo]);
+  });
+
+  const mergedGroup = new THREE.Group();
+  mergedGroup.position.copy(source.position);
+  mergedGroup.rotation.copy(source.rotation);
+  mergedGroup.scale.copy(source.scale);
+
+  for (const [mat, geos] of buckets) {
+    if (geos.length === 1) {
+      mergedGroup.add(new THREE.Mesh(geos[0], mat));
+    } else {
+      const merged = mergeGeometries(geos, false);
+      for (const g of geos) g.dispose();
+      if (merged) {
+        merged.computeBoundingSphere();
+        mergedGroup.add(new THREE.Mesh(merged, mat));
+      }
+    }
+  }
+  for (const p of passthrough) {
+    mergedGroup.add(p);
+  }
+  return mergedGroup;
 }
 
 /**

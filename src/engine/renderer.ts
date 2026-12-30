@@ -813,19 +813,24 @@ export class StreetlineRenderer {
       }
     }
 
+    const aspect = this.camera.aspect || 16 / 9;
+    const isPortrait = aspect < 1;
+    const pScale = isPortrait ? 1 + (1 - aspect) * 0.72 : 1;
+    const pLift = isPortrait ? (1 - aspect) * 2.15 : 0;
+
     if (mode === 'hood') {
       this.targetPos.set(px - bx * 0.35, py + 1.38, pz - bz * 0.35);
       this.targetLook.set(px + lookAheadX * 32, py + 1.12, pz + lookAheadZ * 32);
     } else if (mode === 'cinematicDrift') {
-      this.targetPos.set(px + bx * 7.6 + rx * (3.6 + driftLatBias * 0.45), py + 2.75, pz + bz * 7.6 + rz * (3.6 + driftLatBias * 0.45));
-      this.targetLook.set(px + lookAheadX * 10, py + 1.05, pz + lookAheadZ * 10);
+      this.targetPos.set(px + bx * (7.6 * pScale) + rx * (3.6 + driftLatBias * 0.45), py + 2.75 + pLift, pz + bz * (7.6 * pScale) + rz * (3.6 + driftLatBias * 0.45));
+      this.targetLook.set(px + lookAheadX * 10, py + (isPortrait ? 0.25 : 1.05), pz + lookAheadZ * 10);
     } else if (mode === 'chaseFar') {
-      this.targetPos.set(px + bx * 10.6 - rx * driftLatBias * 0.35, py + 3.4, pz + bz * 10.6 - rz * driftLatBias * 0.35);
-      this.targetLook.set(px + lookAheadX * 17, py + 1.1, pz + lookAheadZ * 17);
+      this.targetPos.set(px + bx * (10.6 * pScale) - rx * driftLatBias * 0.35, py + 3.4 + pLift, pz + bz * (10.6 * pScale) - rz * driftLatBias * 0.35);
+      this.targetLook.set(px + lookAheadX * 17, py + (isPortrait ? 0.2 : 1.1), pz + lookAheadZ * 17);
     } else {
       // Athletic low chase cam with subtle drift slip framing
-      this.targetPos.set(px + bx * 7.4 - rx * driftLatBias * 0.3, py + 2.15, pz + bz * 7.4 - rz * driftLatBias * 0.3);
-      this.targetLook.set(px + lookAheadX * 19, py + 1.02, pz + lookAheadZ * 19);
+      this.targetPos.set(px + bx * (7.4 * pScale) - rx * driftLatBias * 0.3, py + 2.15 + pLift, pz + bz * (7.4 * pScale) - rz * driftLatBias * 0.3);
+      this.targetLook.set(px + lookAheadX * 19, py + (isPortrait ? 0.1 : 1.02), pz + lookAheadZ * 19);
     }
 
     const kPos = mode === 'hood' ? 24 : 9.2;
@@ -849,9 +854,10 @@ export class StreetlineRenderer {
     this.camera.lookAt(this.camLook);
 
     // Dynamic speed FOV warp + Burst punch (respects accessibility fovPunch toggle)
-    const targetFov = this.fovPunchEnabled
+    const portraitFovBoost = isPortrait ? Math.min(20, (1 - aspect) * 32) : 0;
+    const targetFov = (this.fovPunchEnabled
       ? 54 + Math.min(20, Math.abs(speed) * 0.24) + (burstActive ? 9 : 0)
-      : 56;
+      : 56) + portraitFovBoost;
     this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 7, dt);
     this.camera.updateProjectionMatrix();
   }
@@ -863,6 +869,15 @@ export class StreetlineRenderer {
     } else {
       this.renderer.render(this.scene, this.camera);
     }
+  }
+
+  public getRenderStats(): { calls: number; triangles: number; geometries: number; textures: number } {
+    return {
+      calls: this.renderer.info.render.calls,
+      triangles: this.renderer.info.render.triangles,
+      geometries: this.renderer.info.memory.geometries,
+      textures: this.renderer.info.memory.textures,
+    };
   }
 
   public afterDraw(cb: () => number | void, onTimer: (id: number) => void): void {

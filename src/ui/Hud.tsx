@@ -259,6 +259,20 @@ export const Hud = React.memo(function Hud({
         </div>
       )}
 
+      {/* Hood camera windshield frame edge + subtle wet specular streak overlay */}
+      {hud.cameraMode === 'hood' && (
+        <div
+          className="fixed inset-0 pointer-events-none"
+          style={{
+            boxShadow: 'inset 0 28px 60px rgba(6,10,16,0.45), inset 0 -18px 40px rgba(6,10,16,0.5)',
+            background:
+              hud.timeOfDay === 'night' || hud.timeOfDay === 'blackout'
+                ? 'repeating-linear-gradient(108deg, rgba(160,220,255,0) 0px, rgba(160,220,255,0) 72px, rgba(160,220,255,0.035) 74px, rgba(160,220,255,0) 76px)'
+                : undefined,
+          }}
+        />
+      )}
+
       {/* EMP glitch screen edge vignette */}
       {hud.empGlitch > 0.08 && (
         <div
@@ -312,7 +326,7 @@ export const Hud = React.memo(function Hud({
               />
             ))}
           </div>
-          <span className="text-xs font-bold text-slate-100">
+          <span className={`text-xs font-bold text-slate-100 ${hud.heat === 0 ? 'hidden sm:inline' : ''}`}>
             {hud.heat > 0 ? `HEAT ${hud.heat}` : 'CLEAN'}
           </span>
         </div>

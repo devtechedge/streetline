@@ -845,3 +845,59 @@ export function stepPursuitSystem(
     chopperSweepZ,
   };
 }
+
+export interface RoadblockHitEvent {
+  roadblockId: string;
+  breachedGap: boolean;
+  impactStrength: number;
+}
+
+/**
+ * Pure collision check against Heat 4-5 roadblock assemblies.
+ * Driving through the gap lane shatters the yellow polymer barrier cleanly with light slowdown;
+ * slamming into the flanking cruisers/concrete causes heavy knockback and damage.
+ */
+export function stepRoadblockCollisions(
+  roadblocks: RoadblockDef[],
+  player: VehicleState
+): RoadblockHitEvent[] {
+  const hits: RoadblockHitEvent[] = [];
+  for (const rb of roadblocks) {
+    const dx = player.x - rb.x;
+    const dz = player.z - rb.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist > 14) continue;
+
+    const cos = Math.cos(-rb.heading);
+    const sin = Math.sin(-rb.heading);
+    const localX = dx * cos - dz * sin;
+    const localZ = dx * sin + dz * cos;
+
+    if (Math.abs(localX) > 9.8 || Math.abs(localZ) > 2.0) continue;
+
+    const gapDist = Math.abs(localX - rb.gapOffset);
+    if (gapDist <= 2.35) {
+      if (!rb.breached) {
+        rb.breached = true;
+        player.vx *= 0.88;
+        player.vz *= 0.88;
+        player.speed = Math.hypot(player.vx, player.vz);
+        hits.push({ roadblockId: rb.id, breachedGap: true, impactStrength: Math.max(8, player.speed * 0.35) });
+      }
+    } else {
+      const speed = Math.max(6, Math.abs(player.speed));
+      const pushZ = localZ >= 0 ? 1 : -1;
+      const worldPushX = pushZ * Math.sin(rb.heading);
+      const worldPushZ = pushZ * Math.cos(rb.heading);
+      player.x += worldPushX * (2.2 - Math.abs(localZ));
+      player.z += worldPushZ * (2.2 - Math.abs(localZ));
+      player.vx = player.vx * -0.25 + worldPushX * 6;
+      player.vz = player.vz * -0.25 + worldPushZ * 6;
+      player.speed = Math.hypot(player.vx, player.vz);
+      const dmg = Math.min(28, 8 + speed * 0.32);
+      player.hp = Math.max(0, player.hp - dmg);
+      hits.push({ roadblockId: rb.id, breachedGap: false, impactStrength: speed });
+    }
+  }
+  return hits;
+}

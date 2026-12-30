@@ -56,9 +56,13 @@ import {
   addSpeedPassXp,
   advanceCalendarDay,
   bankSessionCash,
+  escrowSideBet,
   forfeitSessionCash,
   heatMultiplier,
   incrementContract,
+  recordRivalOutcome,
+  rotateContractsIfNeeded,
+  settleSideBet,
 } from '../core/economy';
 import { BayshoreWorld, createBayshoreWorld, getDistrictAt, queryGroundHeight } from '../core/world';
 import { StreetRaceState, createStreetRace, getStreetRaceHud, stepStreetRace } from '../core/modes/streetRace';
@@ -72,17 +76,21 @@ import { StreetlineRenderer } from './renderer';
 import { CityMeshBundle, buildBayshoreCity } from './cityMesh';
 import {
   VehicleMeshBundle,
+  applyVehicleDamageVisuals,
   buildExtractionTruckMesh,
   buildTrafficMesh,
   buildVehicleMesh,
   getSharedVehicleTextures,
 } from './carMesh';
 import { StreetArtVfxSystem } from './vfx';
-import { ProceduralAudioEngine } from './audio';
+import { ProceduralAudioEngine, RADIO_STATION_LABELS } from './audio';
 import { disposeObject3D } from './dispose';
 import { InputController } from './inputController';
 import { GhostManager } from './ghostManager';
 import { HudSnapshotBuilder } from './hudSnapshot';
+import { HazardPoolManager } from './hazardPool';
+import { WorldAmbientSystem } from './worldAmbient';
+import { PursuitCoordinator } from './pursuitCoordinator';
 
 export interface EngineCallbacks {
   onHudUpdate: (snapshot: HudSnapshot) => void;
@@ -131,7 +139,14 @@ export class StreetlineGameEngine {
   private readonly input: InputController;
   private readonly ghosts: GhostManager;
   private readonly hudBuilder = new HudSnapshotBuilder();
+  private readonly hazardPool: HazardPoolManager;
+  private readonly ambient: WorldAmbientSystem;
+  private readonly pursuitCoord = new PursuitCoordinator();
   private readonly frontWheelSets = new WeakMap<VehicleMeshBundle, Set<THREE.Object3D>>();
+  private activeSideBetEscrow = 0;
+  private activeSideBetRival: string | null = null;
+  private activeIsQualifier = false;
+  private activeIsGrand = false;
 
   // Loop & timing
   private rafId = 0;
@@ -167,6 +182,14 @@ export class StreetlineGameEngine {
     this.city.setTimeOfDay(initialSave.settings.timeOfDay);
     this.renderer.scene.add(this.city.group);
 
+    this.hazardPool = new HazardPoolManager(
+      this.city.spikePool,
+      this.city.telegraphPool,
+      this.city.roadblockPool
+    );
+    this.ambient = new WorldAmbientSystem(this.world, this.city.chopperSpotlight);
+    this.renderer.scene.add(this.ambient.group);
+
     this.vfx = new StreetArtVfxSystem();
     this.renderer.scene.add(this.vfx.group);
 
@@ -177,6 +200,8 @@ export class StreetlineGameEngine {
       initialSave.settings.musicVolume,
       initialSave.settings.muted
     );
+    this.audio.setRadioStation(initialSave.settings.radioStation ?? 'synth');
+    this.audio.setCabinMuffled(initialSave.settings.cameraMode === 'hood');
 
     // Spawn player cleanly in the right boulevard lane facing north toward skyline vista
     const spec = getVehicleSpec(initialSave.selectedVehicleId);
@@ -212,9 +237,10 @@ export class StreetlineGameEngine {
         down: this.save.settings.shiftDownKey || 'KeyZ',
         isDrag: Boolean(this.dragRace),
       }),
-      onUnlockAudio: () => this.audio.unlock(),
+      onUnlockAudio: () => this.audio.unlock(true),
       onCycleCamera: () => this.cycleCamera(),
       onToggleMinimalHud: () => this.toggleMinimalHud(),
+      onCycleRadio: () => this.cycleRadioStation(),
       onOpenMap: () => this.callbacks.onOpenMap(),
       onTogglePause: () => this.callbacks.onTogglePause(),
     });
@@ -290,6 +316,8 @@ export class StreetlineGameEngine {
       nextSave.settings.musicVolume,
       nextSave.settings.muted
     );
+    this.audio.setRadioStation(nextSave.settings.radioStation ?? 'synth');
+    this.audio.setCabinMuffled(nextSave.settings.cameraMode === 'hood');
     this.renderer.applyQuality(nextSave.settings.graphics);
     this.renderer.setBloomEnabled(nextSave.settings.bloomEnabled ?? true);
     this.renderer.setShadowQuality(nextSave.settings.shadowQuality ?? '2048');
@@ -330,6 +358,15 @@ export class StreetlineGameEngine {
     const order: CameraMode[] = ['chaseNear', 'chaseFar', 'hood', 'cinematicDrift'];
     const idx = order.indexOf(this.save.settings.cameraMode);
     this.save.settings.cameraMode = order[(idx + 1) % order.length];
+    this.audio.setCabinMuffled(this.save.settings.cameraMode === 'hood');
+    this.callbacks.onSaveChanged({ ...this.save });
+    this.emitHud();
+  }
+
+  public cycleRadioStation(): void {
+    const next = this.audio.cycleRadioStation();
+    this.save.settings.radioStation = next;
+    this.pushPopup('RADIO', RADIO_STATION_LABELS[next], '#00f0ff');
     this.callbacks.onSaveChanged({ ...this.save });
     this.emitHud();
   }
@@ -399,6 +436,12 @@ export class StreetlineGameEngine {
     this.lockdown = null;
     this.spikeHazards = [];
     this.roadblocks = [];
+    this.activeTelegraphs = [];
+    this.pursuitCoord.reset();
+    this.activeSideBetEscrow = 0;
+    this.activeSideBetRival = null;
+    this.activeIsQualifier = false;
+    this.activeIsGrand = false;
     this.city.checkpointArch.visible = false;
     this.city.nextCheckpointRing.visible = false;
     this.city.dragTreeGroup.visible = false;
@@ -450,7 +493,6 @@ export class StreetlineGameEngine {
   }
 
   public startFreeRoam(): void {
-    this.audio.unlock();
     this.clearModeActors();
     this.mode = 'freeRoam';
     this.renderer.setTimeOfDay(this.save.settings.timeOfDay);
@@ -469,9 +511,10 @@ export class StreetlineGameEngine {
       sideBetRival?: string | null;
       sideBetAmount?: number;
       hotPursuitRole?: HotPursuitRole;
+      isQualifier?: boolean;
+      isGrand?: boolean;
     } = {}
   ): void {
-    this.audio.unlock();
     this.clearModeActors();
     this.mode = mode;
     this.techSlots = createPursuitTechSlots();
@@ -481,6 +524,8 @@ export class StreetlineGameEngine {
     this.player.vx = 0;
     this.player.vz = 0;
     this.player.speed = 0;
+    this.activeIsQualifier = Boolean(options.isQualifier);
+    this.activeIsGrand = Boolean(options.isGrand);
 
     if (mode === 'freeRoam') {
       this.startFreeRoam();
@@ -489,19 +534,31 @@ export class StreetlineGameEngine {
 
     if (mode === 'streetRace') {
       const course = this.world.courses[options.courseId ?? 'street_circuit'];
-      this.streetRace = createStreetRace(
-        course,
-        options.sideBetRival ?? null,
-        options.sideBetAmount ?? 0,
-        4
-      );
+      let betRival = options.sideBetRival ?? null;
+      let betAmount = options.sideBetAmount ?? 0;
+      if (betRival && betAmount > 0) {
+        if (escrowSideBet(this.save, betAmount)) {
+          this.activeSideBetEscrow = betAmount;
+          this.activeSideBetRival = betRival;
+          this.callbacks.onSaveChanged({ ...this.save });
+        } else {
+          this.pushPopup('INSUFFICIENT FUNDS', `BET CANCELLED`, '#ff5f00');
+          betRival = null;
+          betAmount = 0;
+        }
+      }
+      this.streetRace = createStreetRace(course, betRival, betAmount, 4);
       const wp0 = course.waypoints[0];
       const wp1 = course.waypoints[1] ?? wp0;
       const h = Math.atan2(-(wp1.x - wp0.x), -(wp1.z - wp0.z));
       this.placePlayer(wp0.x, wp0.z, h);
       this.spawnRacerMeshes(this.streetRace.racers);
       this.initGhostForEvent(`streetRace:${options.courseId ?? 'street_circuit'}`);
-      this.pushPopup('STREET RACE', course.name, '#f5d000');
+      this.pushPopup(
+        this.activeIsGrand ? 'THE GRAND' : this.activeIsQualifier ? 'QUALIFIER' : 'STREET RACE',
+        course.name,
+        '#f5d000'
+      );
     } else if (mode === 'takeover') {
       const course = this.world.courses.takeover_docks;
       this.takeover = createTakeover(course);
@@ -635,8 +692,20 @@ export class StreetlineGameEngine {
 
   private finishMode(summary: ModeResultSummary): void {
     const mult = heatMultiplier(this.pursuit.heat);
-    const totalCash = Math.round(summary.cashEarned * (summary.mode === 'lockdown' ? 1 : mult));
+    const stageBonus = this.activeIsGrand ? 2.2 : this.activeIsQualifier ? 1.5 : 1.0;
+    const totalCash = Math.round(summary.cashEarned * (summary.mode === 'lockdown' ? 1 : mult) * stageBonus);
     summary.cashEarned = totalCash;
+    summary.isQualifier = this.activeIsQualifier;
+    summary.isGrand = this.activeIsGrand;
+
+    // Settle escrowed side-bet cleanly (deducted at race start; 2x returned on win)
+    if (this.activeSideBetEscrow > 0 && this.activeSideBetRival) {
+      const wonBet = summary.won;
+      settleSideBet(this.save, this.activeSideBetEscrow, wonBet);
+      recordRivalOutcome(this.save, this.activeSideBetRival, wonBet);
+      this.activeSideBetEscrow = 0;
+      this.activeSideBetRival = null;
+    }
 
     if (summary.won) {
       if (summary.mode === 'lockdown') {
@@ -654,7 +723,21 @@ export class StreetlineGameEngine {
         if (summary.score > prev) this.save.bestScores[summary.mode] = summary.score;
         summary.bestScore = Math.max(prev, summary.score);
       }
-      advanceCalendarDay(this.save, this.save.weekDay === 7);
+      if (this.activeIsGrand) {
+        const nextStage = (this.save.grandStage ?? 0) + 1;
+        if (nextStage >= 3) {
+          this.save.grandWon = true;
+          this.save.grandStage = 0;
+          summary.grandStage = 3;
+          this.pushPopup('THE GRAND CHAMPION!', 'SEASON CROWNED', '#f5d000');
+        } else {
+          this.save.grandStage = nextStage;
+          summary.grandStage = nextStage;
+        }
+      } else {
+        advanceCalendarDay(this.save, this.activeIsQualifier || this.save.weekDay === 7);
+      }
+      rotateContractsIfNeeded(this.save);
     } else {
       if (summary.mode === 'lockdown') {
         forfeitSessionCash(this.save);
@@ -668,7 +751,6 @@ export class StreetlineGameEngine {
       this.hitstopTimer = Math.max(this.hitstopTimer, 0.04);
     }
 
-    // Persist compact PB ghost for supported replay modes
     this.ghosts.persistIfBetter(summary, this.save);
 
     addSpeedPassXp(this.save, summary.xpEarned);
@@ -676,6 +758,8 @@ export class StreetlineGameEngine {
     this.syncCopCount();
     this.audio.playBeep(summary.won ? 880 : 220, 0.25);
 
+    this.activeIsQualifier = false;
+    this.activeIsGrand = false;
     this.lastResult = summary;
     this.callbacks.onSaveChanged({ ...this.save });
     this.setPhase('result');
@@ -862,6 +946,26 @@ export class StreetlineGameEngine {
         return;
       }
       this.syncCopCount();
+      // Roadblock breach / impact physics & dispatch chatter cues
+      const cueCbs = {
+        onPopup: (label: string, value: string | undefined, color: string) => this.pushPopup(label, value, color),
+        onShake: (amt: number) => this.renderer.addShake(amt),
+      };
+      this.pursuitCoord.syncAudioCues(
+        this.pursuit.heat,
+        this.pursuit.spotterActive,
+        this.roadblocks.length,
+        this.audio,
+        cueCbs
+      );
+      const rbHitStop = this.pursuitCoord.handleRoadblockCollisions(
+        this.roadblocks,
+        this.player,
+        this.audio,
+        this.vfx,
+        cueCbs
+      );
+      if (rbHitStop > 0) this.hitstopTimer = Math.max(this.hitstopTimer, rbHitStop);
     }
 
     // Active Game Mode Step
@@ -1317,55 +1421,15 @@ export class StreetlineGameEngine {
       this.extractionTruckMesh.rotation.y = this.lockdown.extractionTruckHeading;
     }
 
-    // Spike strip hazard visual pool
-    while (this.city.spikePool.children.length > this.spikeHazards.length) {
-      this.city.spikePool.remove(this.city.spikePool.children[0]);
-    }
-    while (this.city.spikePool.children.length < this.spikeHazards.length) {
-      const m = new THREE.Mesh(
-        new THREE.BoxGeometry(7.2, 0.25, 1.1),
-        new THREE.MeshBasicMaterial({ color: '#ff1f5a' })
-      );
-      this.city.spikePool.add(m);
-    }
-    this.spikeHazards.forEach((h, i) => {
-      const m = this.city.spikePool.children[i];
-      m.position.set(h.x, 0.14, h.z);
-      m.rotation.y = h.heading;
-    });
+    // Zero-leak pooled hazard visuals: spike strips, EMP/spike telegraphs, and Heat 4-5 roadblock assemblies
+    this.hazardPool.sync(this.spikeHazards, this.activeTelegraphs, this.roadblocks, this.simTime);
 
-    // Ground telegraph ring pool for cop spike strips & EMP pre-arm
-    while (this.city.telegraphPool.children.length > this.activeTelegraphs.length) {
-      this.city.telegraphPool.remove(this.city.telegraphPool.children[0]);
-    }
-    while (this.city.telegraphPool.children.length < this.activeTelegraphs.length) {
-      const ring = new THREE.Mesh(
-        new THREE.RingGeometry(2.6, 3.6, 28),
-        new THREE.MeshBasicMaterial({
-          color: '#ff1f5a',
-          side: THREE.DoubleSide,
-          transparent: true,
-          opacity: 0.72,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        })
-      );
-      ring.rotation.x = -Math.PI / 2;
-      this.city.telegraphPool.add(ring);
-    }
-    this.activeTelegraphs.forEach((tg, i) => {
-      const ring = this.city.telegraphPool.children[i] as THREE.Mesh;
-      const pulse = 1 + 0.45 * Math.sin(this.simTime * 14);
-      ring.position.set(tg.x, 0.14, tg.z);
-      ring.scale.set(pulse, pulse, 1);
-      (ring.material as THREE.MeshBasicMaterial).color.set(tg.color);
-    });
-
-    // Sweeping Heat 5 chopper spotlight
+    // Sweeping Heat 5 chopper spotlight + living Bayshore ambient world (chopper hull, monorail, boats, billboards, repair bays)
     this.city.chopperSpotlight.visible = this.pursuit.spotterActive;
     if (this.pursuit.spotterActive) {
       this.city.chopperSpotlight.position.set(this.chopperSweepPos.x, 0, this.chopperSweepPos.z);
     }
+    this.ambient.update(this.simTime, this.pursuit.spotterActive, this.pursuit.fsm === 'pursuit');
 
     // Per-district LUT shift & VFX
     const district = getDistrictAt(this.player.x, this.player.z);
@@ -1523,7 +1587,17 @@ export class StreetlineGameEngine {
         cone.visible = coneAlpha > 0.01;
         (cone.material as THREE.MeshBasicMaterial).opacity = coneAlpha;
       }
+      // Rising engine smoke when heavily damaged (<35% HP)
+      if (v.hp / Math.max(1, v.maxHp) < 0.35 && Math.random() < 0.28) {
+        this.vfx.emitImpactSparks(
+          v.x - Math.sin(v.heading) * 1.4,
+          v.y + 0.9,
+          v.z - Math.cos(v.heading) * 1.4,
+          1
+        );
+      }
     }
+    applyVehicleDamageVisuals(bundle, v.hp / Math.max(1, v.maxHp), this.simTime);
   }
 
   private buildActiveEventHud(): ActiveEventHud | null {
@@ -1606,6 +1680,10 @@ export class StreetlineGameEngine {
     this.scheduleNextFrame();
   }
 
+  public getRenderStats(): { calls: number; triangles: number; geometries: number; textures: number } {
+    return this.renderer.getRenderStats();
+  }
+
   public getLastResult(): ModeResultSummary | null {
     return this.lastResult;
   }
@@ -1617,6 +1695,8 @@ export class StreetlineGameEngine {
     this.resizeObserver.disconnect();
     this.input.dispose();
     this.ghosts.dispose();
+    this.hazardPool.dispose();
+    this.ambient.dispose();
     const sharedTex = getSharedVehicleTextures();
     this.playerMesh.wrapTexture?.dispose();
     disposeObject3D(this.playerMesh.group, { skipTextures: sharedTex });

@@ -232,6 +232,8 @@ function StreetlineShell() {
       sideBetRival?: string | null;
       sideBetAmount?: number;
       hotPursuitRole?: HotPursuitRole;
+      isQualifier?: boolean;
+      isGrand?: boolean;
     }
   ) => {
     (document.activeElement as HTMLElement | null)?.blur?.();

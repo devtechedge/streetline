@@ -46,6 +46,9 @@ jobs:
       - name: Production build
         run: npm run build
 
+      - name: Static Vite build
+        run: npm run build:static
+
       - name: Install Chromium
         run: npx playwright install --with-deps chromium
 

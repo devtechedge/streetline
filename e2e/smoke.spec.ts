@@ -244,3 +244,74 @@ test('hashchange imports build code live without full page reload', async ({ pag
   expect(errors).toEqual([]);
 });
 
+test('career qualifier banner, rival side-bet dropdown, and radio station persist cleanly', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+
+  await page.goto('/?autostart=1');
+  await expect(page.getByRole('button', { name: 'Open City Map' })).toBeVisible({ timeout: 60_000 });
+  await page.getByRole('button', { name: 'Open City Map' }).click();
+
+  // Qualifier banner + side-bet dropdown parity
+  await expect(page.getByTestId('launch-qualifier')).toBeVisible();
+  const sideBetSelect = page.getByLabel('Select rival side-bet');
+  await expect(sideBetSelect).toBeVisible();
+  const optionsText = await sideBetSelect.locator('option').allTextContents();
+  expect(optionsText.some((t) => t.includes('Kenji K.') && t.includes('Solara SC'))).toBe(true);
+  expect(optionsText.some((t) => t.includes('Nova D.') && t.includes('Aegis Hyper'))).toBe(true);
+
+  // Radio station selector persists in localStorage
+  await page.getByRole('button', { name: /settings/i }).click();
+  await page.getByTestId('radio-station-phonk').click();
+  await expect
+    .poll(
+      async () =>
+        page.evaluate(() => {
+          const raw = window.localStorage.getItem('streetline_overdrive_save_v1');
+          return raw ? (JSON.parse(raw) as { settings: { radioStation?: string } }).settings.radioStation : '';
+        }),
+      { timeout: 15_000 }
+    )
+    .toBe('phonk');
+  expect(errors).toEqual([]);
+});
+
+test('autostart emits no AudioContext autoplay warnings before user gesture', async ({ page }) => {
+  const audioWarnings: string[] = [];
+  page.on('console', (msg) => {
+    const text = msg.text();
+    if (/audiocontext/i.test(text) && /(not allowed|resume|gesture|autoplay)/i.test(text)) {
+      audioWarnings.push(text);
+    }
+  });
+
+  await page.goto('/?autostart=1');
+  await expect(page.getByRole('button', { name: 'Open City Map' })).toBeVisible({ timeout: 60_000 });
+  await page.waitForTimeout(500);
+  expect(audioWarnings).toEqual([]);
+});
+
+test('mobile driving HUD has zero horizontal overflow and non-overlapping top controls', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/?autostart=1');
+  const mapBtn = page.getByRole('button', { name: 'Open City Map' });
+  await expect(mapBtn).toBeVisible({ timeout: 60_000 });
+
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(overflow).toBeLessThanOrEqual(0);
+
+  const mapBox = await mapBtn.boundingBox();
+  const pauseBox = await page.getByRole('button', { name: 'Pause Game' }).boundingBox();
+  expect(mapBox).not.toBeNull();
+  expect(pauseBox).not.toBeNull();
+  if (mapBox && pauseBox) {
+    const overlaps =
+      mapBox.x < pauseBox.x + pauseBox.width &&
+      mapBox.x + mapBox.width > pauseBox.x &&
+      mapBox.y < pauseBox.y + pauseBox.height &&
+      mapBox.y + mapBox.height > pauseBox.y;
+    expect(overlaps).toBe(false);
+  }
+});
+
+

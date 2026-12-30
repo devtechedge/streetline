@@ -146,7 +146,7 @@ export function stepStreetRace(state: StreetRaceState, player: VehicleState, dt:
   if (state.finished) {
     const won = pos === 1;
     const podiumMult = pos === 1 ? 1.0 : pos === 2 ? 0.65 : pos === 3 ? 0.42 : 0.25;
-    let cash = Math.round(state.course.rewardCash * podiumMult);
+    const cash = Math.round(state.course.rewardCash * podiumMult);
     let sideBetOutcome: string | undefined;
 
     // Detect close photo finish (closest rival within 14m or 0.25s finish-time delta)
@@ -161,12 +161,13 @@ export function stepStreetRace(state: StreetRaceState, player: VehicleState, dt:
     }
     const photoFinish = closestTimeGap <= 0.25 || closestGapDist <= 14;
 
+    let sideBetPayout = 0;
     if (state.sideBetRival && state.sideBetAmount > 0) {
       if (pos === 1) {
-        cash += state.sideBetAmount * 2;
-        sideBetOutcome = `Won side-bet vs ${state.sideBetRival} (+$${(state.sideBetAmount * 2).toLocaleString()})`;
+        sideBetPayout = state.sideBetAmount * 2;
+        sideBetOutcome = `Won side-bet vs ${state.sideBetRival} (+$${state.sideBetAmount.toLocaleString()} net · $${sideBetPayout.toLocaleString()} returned)`;
       } else {
-        sideBetOutcome = `Lost side-bet vs ${state.sideBetRival} (-$${state.sideBetAmount.toLocaleString()})`;
+        sideBetOutcome = `Lost side-bet vs ${state.sideBetRival} (-$${state.sideBetAmount.toLocaleString()} forfeited)`;
       }
     }
 
@@ -186,6 +187,7 @@ export function stepStreetRace(state: StreetRaceState, player: VehicleState, dt:
       position: pos,
       totalRacers: state.racers.length + 1,
       sideBetOutcome,
+      sideBetPayout,
       photoFinish,
     };
     return { checkpointHit, completed: true };

@@ -2,8 +2,8 @@
 
 import React, { useEffect, useState } from 'react';
 import { X, Flag, Flame, Shield, Sun, Sunset, Moon, Zap, Trophy, CheckCircle2, Settings, RotateCcw, Gamepad2 } from 'lucide-react';
-import { GameModeId, GraphicsQuality, HotPursuitRole, SaveDataV1, TimeOfDay } from '../core/types';
-import { RIVAL_SIDE_BETS, claimContract, claimSpeedPassTier, getSpeedPassReward } from '../core/economy';
+import { GameModeId, GraphicsQuality, HotPursuitRole, RadioStationId, SaveDataV1, TimeOfDay } from '../core/types';
+import { RIVAL_SIDE_BETS, claimContract, claimSpeedPassTier, getSpeedPassReward, hasBeatenAllRivals, startNewSeason } from '../core/economy';
 import {
   GAMEPAD_ACTIONS,
   GamepadAction,
@@ -27,6 +27,8 @@ interface MapOverlayProps {
       sideBetRival?: string | null;
       sideBetAmount?: number;
       hotPursuitRole?: HotPursuitRole;
+      isQualifier?: boolean;
+      isGrand?: boolean;
     }
   ) => void;
   onUpdateSave: (next: SaveDataV1) => void;
@@ -237,6 +239,56 @@ export function MapOverlay({ save, onLaunchMode, onUpdateSave, onResetSave, onGa
         <div className="p-5 overflow-y-auto sl-scroll flex-1">
           {tab === 'events' && (
             <div className="space-y-4">
+              {/* Career Qualifier / Week 4 The Grand Finale Banner */}
+              <div className="flex flex-wrap items-center justify-between gap-3 bg-gradient-to-r from-[#f5d000]/15 via-black/50 to-[#ff1f5a]/15 p-3 border border-[#f5d000]/35 text-xs font-telemetry">
+                <div>
+                  <div className="font-display text-sm uppercase text-[#f5d000]">
+                    {save.grandWon
+                      ? `Season ${save.seasonCount ?? 1} Champion · The Grand Won`
+                      : save.weekNumber >= 4
+                        ? `Week 4: The Grand · Stage ${(save.grandStage ?? 0) + 1}/3`
+                        : `Week ${save.weekNumber} Qualifier · Day ${save.weekDay}/7`}
+                  </div>
+                  <div className="text-[11px] text-slate-300 mt-0.5">
+                    {save.grandWon
+                      ? `Qualifiers won: ${save.qualifiersWon} · ${hasBeatenAllRivals(save) ? 'All 5 Rivals Defeated' : 'Beat remaining rivals for rematches'}`
+                      : save.weekNumber >= 4
+                        ? 'Win 3 consecutive Grand stages for 2.2x payout & season crown.'
+                        : '1.5x payout multi-rival showdown advances directly to next week.'}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  {save.grandWon ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const clone: SaveDataV1 = { ...save, contracts: save.contracts.map((c) => ({ ...c })) };
+                        startNewSeason(clone);
+                        onUpdateSave(clone);
+                      }}
+                      className="px-3 py-1.5 bg-[#f5d000] text-[#0c0e12] font-display uppercase text-xs cursor-pointer"
+                    >
+                      Start Season {(save.seasonCount ?? 1) + 1}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid="launch-qualifier"
+                      onClick={() =>
+                        onLaunchMode('streetRace', {
+                          courseId: save.weekNumber >= 4 ? 'street_sprint' : 'street_circuit',
+                          isQualifier: save.weekNumber < 4,
+                          isGrand: save.weekNumber >= 4,
+                        })
+                      }
+                      className="px-3.5 py-1.5 bg-[#f5d000] text-[#0c0e12] font-display uppercase text-xs cursor-pointer"
+                    >
+                      {save.weekNumber >= 4 ? `Play Grand Stage ${(save.grandStage ?? 0) + 1}` : 'Launch Qualifier'}
+                    </button>
+                  )}
+                </div>
+              </div>
+
               {/* Role & Side-Bet bar */}
               <div className="flex flex-wrap items-center justify-between gap-3 bg-black/40 p-3 border border-white/10 text-xs font-telemetry">
                 <div className="flex items-center gap-2">
@@ -260,16 +312,22 @@ export function MapOverlay({ save, onLaunchMode, onUpdateSave, onResetSave, onGa
                   <Flame className="w-4 h-4 text-[#f5d000]" />
                   <span className="text-slate-300">SIDE-BET:</span>
                   <select
+                    aria-label="Select rival side-bet"
                     value={selectedBet}
                     onChange={(e) => setSelectedBet(e.target.value)}
-                    className="bg-[#12161d] border border-white/20 px-2 py-1 text-white"
+                    className="bg-[#12161d] border border-white/20 px-2 py-1 text-white max-w-[240px]"
                   >
                     <option value="">None</option>
-                    {RIVAL_SIDE_BETS.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.name} (${b.wager.toLocaleString()})
-                      </option>
-                    ))}
+                    {RIVAL_SIDE_BETS.map((b) => {
+                      const cantAfford = save.bankedCash < b.wager;
+                      const rec = save.rivalStats?.[b.name];
+                      const recLabel = rec ? ` · ${rec.wins}W-${rec.losses}L` : '';
+                      return (
+                        <option key={b.id} value={b.id} disabled={cantAfford}>
+                          {b.name} · {b.car} (${b.wager.toLocaleString()}){recLabel}
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
               </div>
@@ -551,6 +609,36 @@ export function MapOverlay({ save, onLaunchMode, onUpdateSave, onResetSave, onGa
                   >
                     CB Safe: {save.settings.colorblindSafe ? 'On' : 'Off'}
                   </button>
+                </div>
+                <div>
+                  <div className="text-slate-300 mb-1">RADIO STATION [N]</div>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {([
+                      { id: 'synth' as RadioStationId, label: 'Synth' },
+                      { id: 'phonk' as RadioStationId, label: 'Phonk' },
+                      { id: 'breakbeat' as RadioStationId, label: 'Breaks' },
+                      { id: 'off' as RadioStationId, label: 'Off' },
+                    ]).map((st) => (
+                      <button
+                        key={st.id}
+                        type="button"
+                        data-testid={`radio-station-${st.id}`}
+                        onClick={() =>
+                          onUpdateSave({
+                            ...save,
+                            settings: { ...save.settings, radioStation: st.id },
+                          })
+                        }
+                        className={`py-2 uppercase font-display text-[10px] border cursor-pointer ${
+                          (save.settings.radioStation ?? 'synth') === st.id
+                            ? 'bg-[#00f0ff] text-[#0c0e12] border-[#00f0ff]'
+                            : 'border-white/15 text-white'
+                        }`}
+                      >
+                        {st.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
 

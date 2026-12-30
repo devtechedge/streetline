@@ -35,6 +35,7 @@ import {
   spawnCopUnit,
   stepPursuitSystem,
   stepRacerAi,
+  stepRoadblockCollisions,
   stepTrafficCars,
 } from './ai';
 import {
@@ -46,13 +47,20 @@ import {
   stepSpikeStrips,
 } from './pursuitTech';
 import {
+  RIVAL_SIDE_BETS,
   addSpeedPassXp,
   bankSessionCash,
   claimSpeedPassTier,
   createDefaultSave,
+  escrowSideBet,
   forfeitSessionCash,
+  hasBeatenAllRivals,
   heatMultiplier,
   migrateSave,
+  recordRivalOutcome,
+  rotateContractsIfNeeded,
+  settleSideBet,
+  startNewSeason,
 } from './economy';
 import { computeRubberBandFactor, createStreetRace, stepStreetRace } from './modes/streetRace';
 import { awardTakeoverPoints, createTakeover, getTakeoverHud, stepTakeover } from './modes/takeover';
@@ -932,3 +940,188 @@ test('stepTrafficCars brakes for red signals and maintains headway behind stoppe
   assert.equal(follow.isBraking, true, 'follower behind stopped lead car must brake');
   assert.ok(follow.speed < 14, 'follower must decelerate to maintain headway');
 });
+
+test('RIVAL_SIDE_BETS stays in exact parity with RIVAL_PROFILES and VEHICLE_CATALOG', () => {
+  assert.equal(RIVAL_SIDE_BETS.length, RIVAL_PROFILES.length);
+  for (let i = 0; i < RIVAL_PROFILES.length; i++) {
+    const profile = RIVAL_PROFILES[i];
+    const bet = RIVAL_SIDE_BETS[i];
+    const spec = getVehicleSpec(profile.vehicleId);
+    assert.equal(bet.rivalId, profile.id);
+    assert.equal(bet.name, profile.name);
+    assert.equal(bet.vehicleId, profile.vehicleId);
+    assert.equal(bet.car, spec.name);
+    assert.equal(bet.style, profile.style);
+    assert.ok(bet.wager > 0, `expected positive wager for ${profile.name}`);
+  }
+});
+
+test('side-bet escrow debits upfront, forfeits on loss, and pays 2x on win separately from race cash', () => {
+  const save = createDefaultSave();
+  save.bankedCash = 10000;
+
+  // Rejects wager exceeding banked cash
+  assert.equal(escrowSideBet(save, 12000), false);
+  assert.equal(save.bankedCash, 10000);
+
+  // Debits wager upfront
+  assert.equal(escrowSideBet(save, 4000), true);
+  assert.equal(save.bankedCash, 6000);
+
+  // Loss keeps escrow forfeited
+  const lossPayout = settleSideBet(save, 4000, false);
+  assert.equal(lossPayout, 0);
+  assert.equal(save.bankedCash, 6000);
+
+  // Win returns 2x wager (stake + profit)
+  assert.equal(escrowSideBet(save, 4000), true);
+  assert.equal(save.bankedCash, 2000);
+  const earnedBefore = save.totalEarned;
+  const winPayout = settleSideBet(save, 4000, true);
+  assert.equal(winPayout, 8000);
+  assert.equal(save.bankedCash, 10000);
+  assert.equal(save.totalEarned - earnedBefore, 4000);
+
+  // streetRace reports sideBetPayout separately from cashEarned
+  const world = createBayshoreWorld();
+  const course = world.courses.street_sprint;
+  const spec = getVehicleSpec(save.selectedVehicleId);
+  const race = createStreetRace(course, 'Kenji K.', 2500, 4);
+  const player = createVehicleState('player', spec, 0, 0, 0);
+  race.countdownTimer = 0;
+  race.playerLap = course.laps - 1;
+  race.playerWaypoint = course.waypoints.length - 1;
+  const lastWp = course.waypoints[course.waypoints.length - 1];
+  player.x = lastWp.x;
+  player.z = lastWp.z;
+  for (const r of race.racers) {
+    r.lap = 0;
+    r.targetWaypoint = 0;
+    r.progress = 0;
+  }
+  const stepWin = stepStreetRace(race, player, world, 1 / 60, false);
+  assert.equal(stepWin.completed, true);
+  assert.ok(race.result);
+  assert.equal(race.result.won, true);
+  assert.equal(race.result.cashEarned, course.rewardCash);
+  assert.equal(race.result.sideBetPayout, 5000);
+
+  // Losing race yields zero sideBetPayout
+  const lostRace = createStreetRace(course, 'Kenji K.', 2500, 4);
+  const player2 = createVehicleState('player', spec, lastWp.x, lastWp.z, 0);
+  lostRace.countdownTimer = 0;
+  lostRace.playerLap = course.laps - 1;
+  lostRace.playerWaypoint = course.waypoints.length - 1;
+  for (const r of lostRace.racers) {
+    r.lap = course.laps;
+    r.progress = 999999;
+  }
+  const stepLoss = stepStreetRace(lostRace, player2, world, 1 / 60, false);
+  assert.equal(stepLoss.completed, true);
+  assert.ok(lostRace.result);
+  assert.equal(lostRace.result.won, false);
+  assert.equal(lostRace.result.sideBetPayout, 0);
+});
+
+test('rival records, contract rotation, and new season reset preserve progression cleanly', () => {
+  const save = createDefaultSave();
+  assert.equal(hasBeatenAllRivals(save), false);
+  for (const profile of RIVAL_PROFILES) {
+    recordRivalOutcome(save, profile.name, true);
+  }
+  recordRivalOutcome(save, RIVAL_PROFILES[0].name, false);
+  assert.equal(hasBeatenAllRivals(save), true);
+  assert.deepEqual(save.rivalStats?.[RIVAL_PROFILES[0].name], { wins: 1, losses: 1 });
+
+  // Contract rotation triggers when day advances and preserves in-progress unclaimed contracts
+  save.contracts[0].progress = 2;
+  save.contracts[0].claimed = false;
+  const keptId = save.contracts[0].id;
+  save.weekDay = 2;
+  const rotated = rotateContractsIfNeeded(save);
+  assert.equal(rotated, true);
+  assert.ok(save.contracts.some((c) => c.id === keptId));
+  assert.equal(rotateContractsIfNeeded(save), false);
+
+  // Start new season increments seasonCount and resets week/grand flags
+  save.weekNumber = 4;
+  save.grandStage = 3;
+  save.grandWon = true;
+  startNewSeason(save);
+  assert.equal(save.seasonCount, 2);
+  assert.equal(save.weekNumber, 1);
+  assert.equal(save.weekDay, 1);
+  assert.equal(save.grandStage, 0);
+  assert.equal(save.grandWon, false);
+  assert.equal(save.contracts.length, 6);
+});
+
+test('migrateSave upgrades legacy saves missing career, rivalStats, and radioStation fields', () => {
+  const legacy = {
+    version: 1,
+    bankedCash: 15000,
+    totalEarned: 22000,
+    weekNumber: 2,
+    weekDay: 3,
+    qualifiersWon: 1,
+    grandWon: false,
+    ownedVehicles: ['solara_sc'],
+    selectedVehicleId: 'solara_sc',
+    customizations: {},
+    speedPassXp: 100,
+    claimedPassTiers: [],
+    bestHeatEscaped: 1,
+    totalTakedowns: 0,
+    totalPursuitsEvaded: 0,
+    totalRacesWon: 1,
+    contracts: [],
+    settings: {
+      quality: 'balanced',
+      graphicsPreset: 'high',
+      timeOfDay: 'night',
+      weather: 'clear',
+      units: 'kmh',
+      muted: false,
+      masterVolume: 0.7,
+    },
+  };
+  const migrated = migrateSave(legacy);
+  assert.equal(migrated.bankedCash, 15000);
+  assert.equal(migrated.seasonCount, 1);
+  assert.equal(migrated.grandStage, 0);
+  assert.equal(migrated.contractsDayKey, 111);
+  assert.deepEqual(migrated.rivalStats, {});
+  assert.equal(migrated.settings.radioStation, 'synth');
+});
+
+test('stepRoadblockCollisions breaches gap lane softly and knocks back flanking impacts', () => {
+  const spec = getVehicleSpec('solara_sc');
+  const rb = { id: 'rb_1', x: 0, z: 0, heading: 0, gapOffset: 0, breached: false };
+  const gapPlayer = createVehicleState('p_gap', spec, 0.2, 0.1, 0);
+  gapPlayer.vx = 0;
+  gapPlayer.vz = -30;
+  gapPlayer.speed = 30;
+  const initialHp = gapPlayer.hp;
+
+  const breachHits = stepRoadblockCollisions([rb], gapPlayer);
+  assert.equal(breachHits.length, 1);
+  assert.equal(breachHits[0].breachedGap, true);
+  assert.equal(rb.breached, true);
+  assert.equal(gapPlayer.hp, initialHp);
+  assert.ok(gapPlayer.speed < 30 && gapPlayer.speed > 20, `expected gentle breach slowdown, got ${gapPlayer.speed}`);
+
+  // Driving through an already-breached gap emits no second hit
+  assert.equal(stepRoadblockCollisions([rb], gapPlayer).length, 0);
+
+  // Flanking barrier collision applies knockback and HP damage
+  const sidePlayer = createVehicleState('p_side', spec, 5.5, 0.5, 0);
+  sidePlayer.vx = 0;
+  sidePlayer.vz = -25;
+  sidePlayer.speed = 25;
+  const sideHits = stepRoadblockCollisions([rb], sidePlayer);
+  assert.equal(sideHits.length, 1);
+  assert.equal(sideHits[0].breachedGap, false);
+  assert.ok(sidePlayer.hp < initialHp, 'flanking roadblock crash must reduce HP');
+  assert.ok(sidePlayer.vz > 0, 'flanking roadblock crash must knock player away');
+});
+

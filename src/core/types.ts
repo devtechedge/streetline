@@ -410,6 +410,13 @@ export interface SpikeStripHazard {
   triggeredIds: string[];
 }
 
+export type RadioStationId = 'synth' | 'phonk' | 'breakbeat' | 'off';
+
+export interface RivalStatRecord {
+  wins: number;
+  losses: number;
+}
+
 export interface RoadblockDef {
   id: string;
   x: number;
@@ -417,6 +424,7 @@ export interface RoadblockDef {
   heading: number;
   gapOffset: number;
   ttl: number;
+  breached?: boolean;
 }
 
 export interface PursuitTechSlotState {
@@ -460,7 +468,11 @@ export interface ModeResultSummary {
   bestScore?: number;
   extractedRideId?: string;
   sideBetOutcome?: string;
+  sideBetPayout?: number;
   photoFinish?: boolean;
+  isQualifier?: boolean;
+  isGrand?: boolean;
+  grandStage?: number;
 }
 
 export interface ActiveEventHud {
@@ -547,6 +559,7 @@ export interface GameSettings {
   sfxVolume: number;
   musicVolume: number;
   muted: boolean;
+  radioStation?: RadioStationId;
   cameraMode: CameraMode;
   cloakedTags: boolean;
   timeOfDay: TimeOfDay;
@@ -567,6 +580,10 @@ export interface SaveDataV1 {
   weekNumber: number;    // 1..4
   qualifiersWon: number;
   grandWon: boolean;
+  seasonCount?: number;
+  grandStage?: number;   // 0..2 during Week 4 The Grand
+  contractsDayKey?: number;
+  rivalStats?: Record<string, RivalStatRecord>;
   speedPassXp: number;
   speedPassTier: number; // 1..30
   claimedPassTiers: number[];

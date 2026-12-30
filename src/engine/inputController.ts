@@ -8,6 +8,7 @@ export interface InputControllerHooks {
   onUnlockAudio: () => void;
   onCycleCamera: () => void;
   onToggleMinimalHud: () => void;
+  onCycleRadio?: () => void;
   onOpenMap: () => void;
   onTogglePause: () => void;
 }
@@ -35,9 +36,14 @@ export class InputController {
     this.hooks = hooks;
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
+    window.addEventListener('pointerdown', this.handlePointerGesture, { passive: true });
     window.addEventListener('blur', this.clear);
     document.addEventListener('visibilitychange', this.clear);
   }
+
+  private handlePointerGesture = (): void => {
+    this.hooks.onUnlockAudio();
+  };
 
   public isKeyDown(code: string): boolean {
     return this.keys.has(code);
@@ -144,6 +150,7 @@ export class InputController {
       if (k === 'Digit3') this.edgeEsf = true;
       if (k === 'KeyC' && phase === 'playing') this.hooks.onCycleCamera();
       if (k === 'KeyH' && phase === 'playing') this.hooks.onToggleMinimalHud();
+      if (k === 'KeyN' && phase === 'playing') this.hooks.onCycleRadio?.();
       if (k === 'KeyM' && (phase === 'playing' || phase === 'map')) {
         this.hooks.onOpenMap();
       }
@@ -161,6 +168,7 @@ export class InputController {
   public dispose(): void {
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
+    window.removeEventListener('pointerdown', this.handlePointerGesture);
     window.removeEventListener('blur', this.clear);
     document.removeEventListener('visibilitychange', this.clear);
   }

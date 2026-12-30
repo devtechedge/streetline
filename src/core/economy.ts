@@ -1,15 +1,118 @@
 import { VEHICLE_CATALOG, createDefaultCustomization, getVehicleSpec } from './customize';
-import { ContractDef, SaveDataV1 } from './types';
+import { RIVAL_PROFILES } from './rivals';
+import { ContractDef, RadioStationId, RivalStatRecord, SaveDataV1 } from './types';
 
 export const SAVE_VERSION = 1;
 export const XP_PER_PASS_TIER = 500;
 export const MAX_PASS_TIER = 30;
 
-export const RIVAL_SIDE_BETS = [
-  { id: 'rival_koda', name: 'Koda V.', car: 'Ronin ZR-7', wager: 2500 },
-  { id: 'rival_mira', name: 'Mira K.', car: 'Kestrel WR-4', wager: 5000 },
-  { id: 'rival_jules', name: 'Jules T.', car: 'Corteza V10', wager: 9000 },
+const RIVAL_WAGERS = [2500, 4000, 5500, 7500, 10000];
+
+export const RIVAL_SIDE_BETS = RIVAL_PROFILES.map((profile, idx) => {
+  const spec = getVehicleSpec(profile.vehicleId);
+  return {
+    id: `rival_${profile.id}`,
+    rivalId: profile.id,
+    name: profile.name,
+    vehicleId: profile.vehicleId,
+    car: spec.name,
+    style: profile.style,
+    wager: RIVAL_WAGERS[idx] ?? 5000,
+  };
+});
+
+export function escrowSideBet(save: SaveDataV1, amount: number): boolean {
+  const wager = Math.max(0, Math.round(amount));
+  if (wager === 0) return true;
+  if (save.bankedCash < wager) return false;
+  save.bankedCash -= wager;
+  return true;
+}
+
+export function settleSideBet(save: SaveDataV1, amount: number, won: boolean): number {
+  const wager = Math.max(0, Math.round(amount));
+  if (wager === 0 || !won) return 0;
+  // Stake was escrowed at race start; return stake + equal profit (2x wager)
+  const payout = wager * 2;
+  save.bankedCash += payout;
+  save.totalEarned += wager;
+  return payout;
+}
+
+export function recordRivalOutcome(save: SaveDataV1, rivalName: string, playerWon: boolean): RivalStatRecord {
+  const stats = save.rivalStats ?? {};
+  const existing = stats[rivalName] ?? { wins: 0, losses: 0 };
+  const next: RivalStatRecord = {
+    wins: existing.wins + (playerWon ? 1 : 0),
+    losses: existing.losses + (playerWon ? 0 : 1),
+  };
+  stats[rivalName] = next;
+  save.rivalStats = stats;
+  return next;
+}
+
+export function hasBeatenAllRivals(save: SaveDataV1): boolean {
+  const stats = save.rivalStats ?? {};
+  return RIVAL_PROFILES.every((p) => (stats[p.name]?.wins ?? 0) > 0);
+}
+
+export function startNewSeason(save: SaveDataV1): SaveDataV1 {
+  save.weekNumber = 1;
+  save.weekDay = 1;
+  save.grandStage = 0;
+  save.grandWon = false;
+  save.seasonCount = (save.seasonCount ?? 1) + 1;
+  save.contracts = createRotatedContracts(save.seasonCount * 100 + 1);
+  save.contractsDayKey = save.seasonCount * 100 + 1;
+  return save;
+}
+
+const CONTRACT_POOL: Array<Omit<ContractDef, 'id' | 'progress' | 'claimed'>> = [
+  { title: 'Sideways Specialist', description: 'Complete 8 drift chains across Bayshore.', metric: 'drifts', target: 8, rewardCash: 9000, rewardXp: 450 },
+  { title: 'Apex Artist', description: 'Link 12 drift chains cleanly.', metric: 'drifts', target: 12, rewardCash: 13500, rewardXp: 600 },
+  { title: 'Thread the Needle', description: 'Pull off 12 near-misses in traffic.', metric: 'nearMisses', target: 12, rewardCash: 8500, rewardXp: 400 },
+  { title: 'Rush Hour Razor', description: 'Thread 18 near-misses at speed.', metric: 'nearMisses', target: 18, rewardCash: 14000, rewardXp: 580 },
+  { title: 'Urban Demolition', description: 'Smash 6 billboards or street barriers.', metric: 'smashables', target: 6, rewardCash: 7500, rewardXp: 350 },
+  { title: 'Wrecking Crew', description: 'Take down 10 billboards or crates.', metric: 'smashables', target: 10, rewardCash: 12000, rewardXp: 520 },
+  { title: 'Ghost in the Grid', description: 'Evade 2 police pursuits cleanly.', metric: 'pursuitsEvaded', target: 2, rewardCash: 15000, rewardXp: 650 },
+  { title: 'Heat Breaker', description: 'Lose 3 active BPD pursuits.', metric: 'pursuitsEvaded', target: 3, rewardCash: 21000, rewardXp: 820 },
+  { title: 'Street Champion', description: 'Win 3 events in any racing mode.', metric: 'racesWon', target: 3, rewardCash: 18000, rewardXp: 750 },
+  { title: 'Extraction Pro', description: 'Extract successfully from Lockdown.', metric: 'lockdownExtracts', target: 1, rewardCash: 25000, rewardXp: 900 },
 ];
+
+export function createRotatedContracts(seed: number): ContractDef[] {
+  const out: ContractDef[] = [];
+  const usedMetrics = new Set<ContractDef['metric']>();
+  let cursor = Math.abs(seed * 7 + 3);
+  for (let attempt = 0; attempt < CONTRACT_POOL.length * 2 && out.length < 6; attempt++) {
+    const template = CONTRACT_POOL[cursor % CONTRACT_POOL.length];
+    cursor += 3;
+    if (usedMetrics.has(template.metric)) continue;
+    usedMetrics.add(template.metric);
+    out.push({
+      ...template,
+      id: `c_${seed}_${template.metric}`,
+      progress: 0,
+      claimed: false,
+    });
+  }
+  return out;
+}
+
+export function rotateContractsIfNeeded(save: SaveDataV1): boolean {
+  const dayKey = (save.seasonCount ?? 1) * 100 + save.weekNumber * 10 + save.weekDay;
+  if (save.contractsDayKey === dayKey && save.contracts.some((c) => !c.claimed)) return false;
+  const fresh = createRotatedContracts(dayKey);
+  const keptUnclaimed = save.contracts.filter((c) => !c.claimed && c.progress > 0);
+  const next: ContractDef[] = [...keptUnclaimed];
+  for (const cand of fresh) {
+    if (next.length >= 6) break;
+    if (!next.some((existing) => existing.metric === cand.metric)) next.push(cand);
+  }
+  save.contracts = next;
+  save.contractsDayKey = dayKey;
+  return true;
+}
 
 export function createDefaultContracts(): ContractDef[] {
   return [
@@ -94,6 +197,10 @@ export function createDefaultSave(): SaveDataV1 {
     weekNumber: 1,
     qualifiersWon: 0,
     grandWon: false,
+    seasonCount: 1,
+    grandStage: 0,
+    contractsDayKey: 111,
+    rivalStats: {},
     speedPassXp: 0,
     speedPassTier: 1,
     claimedPassTiers: [],
@@ -117,6 +224,7 @@ export function createDefaultSave(): SaveDataV1 {
       sfxVolume: 0.85,
       musicVolume: 0.42,
       muted: false,
+      radioStation: 'synth',
       cameraMode: 'chaseNear',
       cloakedTags: false,
       timeOfDay: 'sunset',
@@ -249,6 +357,22 @@ export function migrateSave(raw: unknown): SaveDataV1 {
     weekNumber: Math.min(4, Math.max(1, Math.round(safeNum(obj.weekNumber, 1, 1)))),
     qualifiersWon: Math.max(0, Math.round(safeNum(obj.qualifiersWon, 0, 0))),
     grandWon: Boolean(obj.grandWon),
+    seasonCount: Math.max(1, Math.round(safeNum(obj.seasonCount, 1, 1))),
+    grandStage: Math.min(2, Math.max(0, Math.round(safeNum(obj.grandStage, 0, 0)))),
+    contractsDayKey: typeof obj.contractsDayKey === 'number' && Number.isFinite(obj.contractsDayKey) ? obj.contractsDayKey : 111,
+    rivalStats: (() => {
+      if (!obj.rivalStats || typeof obj.rivalStats !== 'object') return {};
+      const out: Record<string, RivalStatRecord> = {};
+      for (const [k, v] of Object.entries(obj.rivalStats)) {
+        if (v && typeof v === 'object') {
+          out[k] = {
+            wins: Math.max(0, Math.round(safeNum((v as RivalStatRecord).wins, 0, 0))),
+            losses: Math.max(0, Math.round(safeNum((v as RivalStatRecord).losses, 0, 0))),
+          };
+        }
+      }
+      return out;
+    })(),
     speedPassXp: safeNum(obj.speedPassXp, 0, 0),
     speedPassTier: Math.min(MAX_PASS_TIER, Math.max(1, Math.round(safeNum(obj.speedPassTier, 1, 1)))),
     claimedPassTiers: Array.isArray(obj.claimedPassTiers) ? obj.claimedPassTiers.filter((x) => typeof x === 'number') : [],
@@ -277,10 +401,14 @@ export function migrateSave(raw: unknown): SaveDataV1 {
         typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : fb;
       const validKey = (v: unknown, fb: string) =>
         typeof v === 'string' && /^(Key[A-Z]|Digit[0-9]|BracketLeft|BracketRight|ShiftLeft|ShiftRight|Comma|Period)$/.test(v) ? v : fb;
+      const validRadio: RadioStationId[] = ['synth', 'phonk', 'breakbeat', 'off'];
       return {
         ...fallback.settings,
         ...rawSettings,
         transmissionMode: rawSettings.transmissionMode === 'manual' ? 'manual' : 'auto',
+        radioStation: validRadio.includes(rawSettings.radioStation as RadioStationId)
+          ? (rawSettings.radioStation as RadioStationId)
+          : fallback.settings.radioStation,
         shiftUpKey: validKey(rawSettings.shiftUpKey, fallback.settings.shiftUpKey),
         shiftDownKey: validKey(rawSettings.shiftDownKey, fallback.settings.shiftDownKey),
         masterVolume: clamp01(rawSettings.masterVolume, fallback.settings.masterVolume),

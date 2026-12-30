@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BayshoreWorld } from '../core/world';
+import { BayshoreWorld, getTrafficSignalState } from '../core/world';
 import { TimeOfDay } from '../core/types';
 import {
   BuildingTextureSet,
@@ -47,6 +47,7 @@ export interface CityMeshBundle {
   chopperSpotlight: THREE.Group;
   setTimeOfDay: (tod: TimeOfDay) => void;
   updateWater: (time: number) => void;
+  updateTrafficSignals: (simTime: number) => void;
 }
 
 export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): CityMeshBundle {
@@ -686,41 +687,84 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
   frondInst.computeBoundingSphere();
   group.add(trunkInst, crownInst, frondInst);
 
-  // --- Grounded Urban Street Furniture: Traffic Signal Gantries, Glass Bus Shelters, Bollards & Planter Hedges ---
-  const signalRedMat = new THREE.MeshBasicMaterial({ color: '#ff2b45', toneMapped: false });
-  const signalGreenMat = new THREE.MeshBasicMaterial({ color: '#10b981', toneMapped: false });
-  const signalAmberMat = new THREE.MeshBasicMaterial({ color: '#f5b800', toneMapped: false });
+  // --- Grounded Urban Street Furniture: Synchronized Traffic Signal Gantries (Instanced Lenses) ---
+  const signalRedColor = new THREE.Color('#ff2b45');
+  const signalAmberColor = new THREE.Color('#f5b800');
+  const signalGreenColor = new THREE.Color('#10b981');
+  const signalOffColor = new THREE.Color('#1a1f28');
   const shelterGlassMat = new THREE.MeshPhysicalMaterial({ color: '#8ab4d6', transparent: true, opacity: 0.28, roughness: 0.1, metalness: 0.4, clearcoat: 1.0 });
   const soilMat = new THREE.MeshStandardMaterial({ color: '#1b1410', roughness: 0.96 });
   const shelterAdMat = new THREE.MeshBasicMaterial({ map: createBillboardTexture(0, maxAnisotropy), toneMapped: false });
 
-  [-420, -140, 0, 140, 420].forEach((z, idx) => {
-    // Overhead mast-arm traffic signal poles on opposing corners with concrete base footings
+  const signalZList = [-420, -140, 0, 140, 420];
+  const signalMeta: Array<{ x: number; z: number; axis: 'ns' | 'ew'; baseX: number; baseZ: number }> = [];
+  const sigBaseGeo = new THREE.CylinderGeometry(0.28, 0.34, 0.55, 8);
+  const sigPostGeo = new THREE.CylinderGeometry(0.14, 0.2, 6.8, 10);
+  const sigArmGeo = new THREE.BoxGeometry(9.2, 0.18, 0.18);
+  const sigBoxGeo = new THREE.BoxGeometry(0.55, 1.55, 0.42);
+  const sigLensGeo = new THREE.SphereGeometry(0.14, 8, 8);
+  const sigLensMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
+  const sigPoleCount = signalZList.length * 2;
+  const sigLensInst = new THREE.InstancedMesh(sigLensGeo, sigLensMat, sigPoleCount * 6);
+  let sigLensIdx = 0;
+
+  signalZList.forEach((z) => {
     [-1, 1].forEach((side) => {
       const sg = new THREE.Group();
-      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.34, 0.55, 8), curbMat);
+      const base = new THREE.Mesh(sigBaseGeo, curbMat);
       base.position.y = 0.28;
       sg.add(base);
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.2, 6.8, 10), darkMetalMat);
+      const post = new THREE.Mesh(sigPostGeo, darkMetalMat);
       post.position.y = 3.4;
       sg.add(post);
-      const arm = new THREE.Mesh(new THREE.BoxGeometry(9.2, 0.18, 0.18), darkMetalMat);
+      const arm = new THREE.Mesh(sigArmGeo, darkMetalMat);
       arm.position.set(-side * 4.5, 6.55, 0);
       sg.add(arm);
-      const box = new THREE.Mesh(new THREE.BoxGeometry(0.55, 1.35, 0.42), darkMetalMat);
+      const box = new THREE.Mesh(sigBoxGeo, darkMetalMat);
       box.position.set(-side * 6.8, 6.3, 0);
       sg.add(box);
-      const isGreen = (idx + (side > 0 ? 0 : 1)) % 2 === 0;
-      const lens = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 10), isGreen ? signalGreenMat : signalRedMat);
-      lens.position.set(-side * 6.8, isGreen ? 5.92 : 6.68, 0.22);
-      sg.add(lens);
-      const lensBack = lens.clone();
-      lensBack.position.z = -0.22;
-      sg.add(lensBack);
-      sg.position.set(side * 18.6, 0, z + side * 19.5);
+      const worldX = side * 18.6;
+      const worldZ = z + side * 19.5;
+      sg.position.set(worldX, 0, worldZ);
       group.add(sg);
+
+      const lensX = worldX - side * 6.8;
+      const yLevels = [6.76, 6.3, 5.84]; // red, amber, green
+      for (const faceZ of [0.22, -0.22]) {
+        for (let li = 0; li < 3; li++) {
+          dummy.position.set(lensX, yLevels[li], worldZ + faceZ);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          sigLensInst.setMatrixAt(sigLensIdx, dummy.matrix);
+          sigLensInst.setColorAt(sigLensIdx, signalOffColor);
+          sigLensIdx++;
+        }
+      }
+      signalMeta.push({ x: 0, z, axis: 'ns', baseX: lensX, baseZ: worldZ });
     });
   });
+  sigLensInst.computeBoundingSphere();
+  group.add(sigLensInst);
+
+  let lastSignalBucket = -1;
+  const updateTrafficSignals = (simTime: number) => {
+    const bucket = Math.floor(simTime * 4);
+    if (bucket === lastSignalBucket) return;
+    lastSignalBucket = bucket;
+    let cursor = 0;
+    for (let i = 0; i < signalMeta.length; i++) {
+      const m = signalMeta[i];
+      const phase = getTrafficSignalState(simTime, m.x, m.z, m.axis);
+      for (let f = 0; f < 2; f++) {
+        sigLensInst.setColorAt(cursor++, phase === 'red' ? signalRedColor : signalOffColor);
+        sigLensInst.setColorAt(cursor++, phase === 'amber' ? signalAmberColor : signalOffColor);
+        sigLensInst.setColorAt(cursor++, phase === 'green' ? signalGreenColor : signalOffColor);
+      }
+    }
+    if (sigLensInst.instanceColor) sigLensInst.instanceColor.needsUpdate = true;
+  };
+  updateTrafficSignals(0);
 
   // Beveled concrete curb planters with varied natural foliage clusters, uplight bollards, fire hydrants,
   // trash bins, ADA tactile intersection pads, sidewalk café umbrellas & illuminated bus shelters
@@ -1314,5 +1358,6 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
     chopperSpotlight,
     setTimeOfDay,
     updateWater,
+    updateTrafficSignals,
   };
 }

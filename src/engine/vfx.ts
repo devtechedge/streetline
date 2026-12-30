@@ -55,7 +55,13 @@ export class StreetArtVfxSystem {
   private lastRearL = new THREE.Vector3();
   private lastRearR = new THREE.Vector3();
   private hadSkid = false;
+  private skidDirty = false;
+  private sparkDirty = false;
+  private smokeDirty = false;
+  private debrisDirty = false;
+  private readonly vehicleSkidLast = new Map<string, { x: number; z: number }>();
   private readonly tmpSkidColor = new THREE.Color('#07090d');
+  private readonly tmpLitSmoke = new THREE.Color();
 
   // Pooled shattering debris chunks for smashable billboards & crates
   private readonly debrisInst: THREE.InstancedMesh;
@@ -66,10 +72,10 @@ export class StreetArtVfxSystem {
   private readonly burstRing: THREE.Mesh;
   private burstRingAge = 99;
 
-  // Animated diagonal falling rain streaks
+  // GPU vertex-shader infinite falling rain streaks (zero CPU vertex uploads!)
   private readonly rainLines: THREE.LineSegments;
-  private readonly rainOffsets: Float32Array;
-  private readonly rainBasePos: Float32Array;
+  private readonly rainMat: THREE.ShaderMaterial;
+  private rainTime = 0;
 
   // Reusable GC-free scratch objects
   private readonly dummy = new THREE.Object3D();
@@ -194,35 +200,58 @@ export class StreetArtVfxSystem {
     this.burstRing.visible = false;
     this.group.add(this.burstRing);
 
-    // 5. Dynamic falling rain streaks
-    const rainCount = 260;
-    this.rainBasePos = new Float32Array(rainCount * 3);
-    this.rainOffsets = new Float32Array(rainCount);
+    // 5. GPU vertex-shader infinite falling rain streaks (zero CPU vertex uploads per frame!)
+    const rainCount = 340;
     const rainVerts = new Float32Array(rainCount * 6);
+    const rainEndFlag = new Float32Array(rainCount * 2);
     for (let i = 0; i < rainCount; i++) {
-      const rx = (Math.random() - 0.5) * 78;
-      const ry = Math.random() * 34;
-      const rz = (Math.random() - 0.5) * 78;
-      this.rainBasePos[i * 3] = rx;
-      this.rainBasePos[i * 3 + 1] = ry;
-      this.rainBasePos[i * 3 + 2] = rz;
-      this.rainOffsets[i] = Math.random() * 34;
+      const rx = (Math.random() - 0.5) * 86;
+      const ry = Math.random() * 36;
+      const rz = (Math.random() - 0.5) * 86;
       rainVerts[i * 6] = rx;
       rainVerts[i * 6 + 1] = ry;
       rainVerts[i * 6 + 2] = rz;
-      rainVerts[i * 6 + 3] = rx + 0.12;
-      rainVerts[i * 6 + 4] = ry - 2.3;
-      rainVerts[i * 6 + 5] = rz + 0.2;
+      rainVerts[i * 6 + 3] = rx;
+      rainVerts[i * 6 + 4] = ry;
+      rainVerts[i * 6 + 5] = rz;
+      rainEndFlag[i * 2] = 0;
+      rainEndFlag[i * 2 + 1] = 1;
     }
     const rGeo = new THREE.BufferGeometry();
     rGeo.setAttribute('position', new THREE.BufferAttribute(rainVerts, 3));
-    const rMat = new THREE.LineBasicMaterial({
-      color: '#a8cbf0',
+    rGeo.setAttribute('aEnd', new THREE.BufferAttribute(rainEndFlag, 1));
+    this.rainMat = new THREE.ShaderMaterial({
       transparent: true,
-      opacity: 0.28,
       depthWrite: false,
+      uniforms: {
+        uTime: { value: 0 },
+        uOpacity: { value: 0.28 },
+        uColor: { value: new THREE.Color('#a8cbf0') },
+      },
+      vertexShader: `
+        attribute float aEnd;
+        uniform float uTime;
+        varying float vFade;
+        void main() {
+          vec3 p = position;
+          float drop = mod(p.y - uTime * 38.0, 36.0);
+          p.y = drop - aEnd * 2.35;
+          p.x += aEnd * 0.14;
+          p.z += aEnd * 0.24;
+          vFade = smoothstep(0.0, 3.5, drop) * smoothstep(36.0, 29.0, drop) * (1.0 - aEnd * 0.45);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        varying float vFade;
+        void main() {
+          gl_FragColor = vec4(uColor, uOpacity * vFade);
+        }
+      `,
     });
-    this.rainLines = new THREE.LineSegments(rGeo, rMat);
+    this.rainLines = new THREE.LineSegments(rGeo, this.rainMat);
     this.rainLines.frustumCulled = false;
     this.group.add(this.rainLines);
   }
@@ -281,8 +310,41 @@ export class StreetArtVfxSystem {
     else if (surface === 'cobble') this.tmpSkidColor.set('#181c24');
     else this.tmpSkidColor.set('#07090d');
     this.skidInst.setColorAt(idx, this.tmpSkidColor);
-    this.skidInst.instanceMatrix.needsUpdate = true;
-    if (this.skidInst.instanceColor) this.skidInst.instanceColor.needsUpdate = true;
+    this.skidDirty = true;
+  }
+
+  public emitVehicleTireFx(
+    id: string,
+    x: number,
+    y: number,
+    z: number,
+    heading: number,
+    drifting: boolean,
+    surface: SurfaceKind,
+    isNight: boolean
+  ): void {
+    if (!drifting) {
+      this.vehicleSkidLast.delete(id);
+      return;
+    }
+    const bx = Math.sin(heading) * 1.55;
+    const bz = Math.cos(heading) * 1.55;
+    const rx = Math.cos(heading) * 0.85;
+    const rz = -Math.sin(heading) * 0.85;
+    const rlX = x + bx - rx;
+    const rlZ = z + bz - rz;
+    const rrX = x + bx + rx;
+    const rrZ = z + bz + rz;
+
+    const prev = this.vehicleSkidLast.get(id);
+    if (!prev || Math.hypot(rlX - prev.x, rlZ - prev.z) > 1.15) {
+      this.laySkid(rlX, y, rlZ, heading, 0.78, surface);
+      this.laySkid(rrX, y, rrZ, heading, 0.78, surface);
+      this.vehicleSkidLast.set(id, { x: rlX, z: rlZ });
+      const tint = surface === 'dust' ? '#a68d70' : isNight ? '#7a879e' : '#cfd6e0';
+      this.emitSmoke(rlX, y + 0.22, rlZ, (Math.random() - 0.5) * 1.2, 0.8, (Math.random() - 0.5) * 1.2, tint, 1.15, 0.55);
+      this.emitSmoke(rrX, y + 0.22, rrZ, (Math.random() - 0.5) * 1.2, 0.8, (Math.random() - 0.5) * 1.2, tint, 1.15, 0.55);
+    }
   }
 
   public emit(x: number, y: number, z: number, vx: number, vy: number, vz: number, colorHex: string, _scale = 0.85, ttl = 0.45): void {
@@ -382,7 +444,9 @@ export class StreetArtVfxSystem {
     camPos?: THREE.Vector3,
     skidIntensity = 0,
     surfaceKind: SurfaceKind = 'tarmac',
-    playerSpeed = 0
+    playerSpeed = 0,
+    groundHeightFn?: (x: number, z: number) => number,
+    underCover = false
   ): void {
     const bx = Math.sin(playerHeading) * 1.65;
     const bz = Math.cos(playerHeading) * 1.65;
@@ -450,10 +514,12 @@ export class StreetArtVfxSystem {
       }
     }
 
-    // Step velocity-aligned metallic sparks
+    // Step velocity-aligned metallic sparks (dirty-flagged + ground-height aware)
+    this.sparkDirty = false;
     for (let i = 0; i < SPARK_POOL; i++) {
       const p = this.sparks[i];
       if (!p.active) continue;
+      this.sparkDirty = true;
       p.age += dt;
       if (p.age >= p.ttl) {
         p.active = false;
@@ -467,8 +533,9 @@ export class StreetArtVfxSystem {
       p.y += p.vy * dt;
       p.z += p.vz * dt;
       p.vy -= 14 * dt;
-      if (p.y < 0.08) {
-        p.y = 0.08;
+      const gY = groundHeightFn ? groundHeightFn(p.x, p.z) : 0;
+      if (p.y < gY + 0.08) {
+        p.y = gY + 0.08;
         p.vy = Math.abs(p.vy) * 0.45;
         p.vx *= 0.8;
         p.vz *= 0.8;
@@ -482,13 +549,18 @@ export class StreetArtVfxSystem {
       this.sparkInst.setMatrixAt(i, this.dummy.matrix);
       this.sparkInst.setColorAt(i, p.color);
     }
-    this.sparkInst.instanceMatrix.needsUpdate = true;
-    if (this.sparkInst.instanceColor) this.sparkInst.instanceColor.needsUpdate = true;
+    if (this.sparkDirty) {
+      this.sparkInst.instanceMatrix.needsUpdate = true;
+      if (this.sparkInst.instanceColor) this.sparkInst.instanceColor.needsUpdate = true;
+    }
 
-    // Step soft billboard smoke puffs facing camera
+    // Step soft billboard smoke puffs facing camera (dirty-flagged + ambient light tinting)
+    this.smokeDirty = false;
+    const smokeDim = isNight ? 0.62 : 1.0;
     for (let i = 0; i < SMOKE_POOL; i++) {
       const s = this.smokes[i];
       if (!s.active) continue;
+      this.smokeDirty = true;
       s.age += dt;
       if (s.age >= s.ttl) {
         s.active = false;
@@ -514,17 +586,20 @@ export class StreetArtVfxSystem {
       this.dummy.scale.set(size, size, size);
       this.dummy.updateMatrix();
       this.smokeInst.setMatrixAt(i, this.dummy.matrix);
-      this.smokeInst.setColorAt(i, s.tint);
+      this.tmpLitSmoke.copy(s.tint).multiplyScalar(smokeDim);
+      this.smokeInst.setColorAt(i, this.tmpLitSmoke);
     }
-    this.smokeInst.instanceMatrix.needsUpdate = true;
-    if (this.smokeInst.instanceColor) this.smokeInst.instanceColor.needsUpdate = true;
+    if (this.smokeDirty) {
+      this.smokeInst.instanceMatrix.needsUpdate = true;
+      if (this.smokeInst.instanceColor) this.smokeInst.instanceColor.needsUpdate = true;
+    }
 
-    // Step shattering smashable debris chunks
-    let debrisDirty = false;
+    // Step shattering smashable debris chunks (dirty-flagged + ground-height aware)
+    this.debrisDirty = false;
     for (let i = 0; i < DEBRIS_POOL; i++) {
       const d = this.debris[i];
       if (!d.active) continue;
-      debrisDirty = true;
+      this.debrisDirty = true;
       d.age += dt;
       if (d.age >= d.ttl) {
         d.active = false;
@@ -538,8 +613,9 @@ export class StreetArtVfxSystem {
       d.y += d.vy * dt;
       d.z += d.vz * dt;
       d.vy -= 22 * dt;
-      if (d.y < 0.14) {
-        d.y = 0.14;
+      const gY = groundHeightFn ? groundHeightFn(d.x, d.z) : 0;
+      if (d.y < gY + 0.14) {
+        d.y = gY + 0.14;
         d.vy = Math.abs(d.vy) * 0.36;
         d.vx *= 0.72;
         d.vz *= 0.72;
@@ -558,13 +634,12 @@ export class StreetArtVfxSystem {
       this.debrisInst.setMatrixAt(i, this.dummy.matrix);
       this.debrisInst.setColorAt(i, d.color);
     }
-    if (debrisDirty) {
+    if (this.debrisDirty) {
       this.debrisInst.instanceMatrix.needsUpdate = true;
       if (this.debrisInst.instanceColor) this.debrisInst.instanceColor.needsUpdate = true;
     }
 
     // Distance-cull very old far skid marks (> 260m from player)
-    let skidDirty = false;
     for (let i = 0; i < SKID_POOL; i++) {
       const sx = this.skidPositions[i * 2];
       const sz = this.skidPositions[i * 2 + 1];
@@ -575,31 +650,21 @@ export class StreetArtVfxSystem {
         this.dummy.scale.set(0, 0, 0);
         this.dummy.updateMatrix();
         this.skidInst.setMatrixAt(i, this.dummy.matrix);
-        skidDirty = true;
+        this.skidDirty = true;
       }
     }
-    if (skidDirty) this.skidInst.instanceMatrix.needsUpdate = true;
+    if (this.skidDirty) {
+      this.skidInst.instanceMatrix.needsUpdate = true;
+      if (this.skidInst.instanceColor) this.skidInst.instanceColor.needsUpdate = true;
+      this.skidDirty = false;
+    }
 
-    // Dynamic animated falling rain streaks at dusk/night/blackout
-    this.rainLines.visible = isNight;
-    if (isNight) {
+    // GPU shader-driven infinite falling rain (zero CPU buffer uploads, fades under overpasses)
+    this.rainLines.visible = isNight && !underCover;
+    if (this.rainLines.visible) {
+      this.rainTime += dt;
       this.rainLines.position.set(playerX, playerY, playerZ);
-      const pos = this.rainLines.geometry.attributes.position as THREE.BufferAttribute;
-      const arr = pos.array as Float32Array;
-      const count = this.rainOffsets.length;
-      for (let i = 0; i < count; i++) {
-        this.rainOffsets[i] = (this.rainOffsets[i] + dt * 36) % 34;
-        const bx0 = this.rainBasePos[i * 3];
-        const by0 = 34 - this.rainOffsets[i];
-        const bz0 = this.rainBasePos[i * 3 + 2];
-        arr[i * 6] = bx0;
-        arr[i * 6 + 1] = by0;
-        arr[i * 6 + 2] = bz0;
-        arr[i * 6 + 3] = bx0 + 0.14;
-        arr[i * 6 + 4] = by0 - 2.3;
-        arr[i * 6 + 5] = bz0 + 0.22;
-      }
-      pos.needsUpdate = true;
+      this.rainMat.uniforms.uTime.value = this.rainTime;
     }
   }
 }

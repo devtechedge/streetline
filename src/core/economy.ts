@@ -124,6 +124,7 @@ export function createDefaultSave(): SaveDataV1 {
       fovPunch: true,
       colorblindSafe: false,
       bloomEnabled: true,
+      shadowQuality: '2048',
       minimalHud: false,
     },
   };

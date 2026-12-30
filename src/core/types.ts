@@ -219,6 +219,9 @@ export interface VehicleState {
   hitCooldown: number;
   lastImpactForce: number;
   wheelSpin: number;
+  frontWheelSpin?: number;
+  rearWheelSpin?: number;
+  lastImpactTorque?: number;
   lastSafeX: number;
   lastSafeY: number;
   lastSafeZ: number;
@@ -346,6 +349,8 @@ export interface RacerAiState {
   aggression: number;
   isTandemPace?: boolean;
   isRivalCrew?: boolean;
+  style?: 'sprinter' | 'apexDrifter' | 'blocker' | 'cleanLine' | 'closer';
+  upgradeTier?: number; // 0..4 tuned performance tier for named rivals
   hasHotRideLoot?: boolean;
   hotRideId?: string;
   stuckTimer?: number;
@@ -549,6 +554,7 @@ export interface GameSettings {
   fovPunch: boolean;
   colorblindSafe: boolean;
   bloomEnabled: boolean;
+  shadowQuality?: '1024' | '2048';
   minimalHud: boolean;
 }
 

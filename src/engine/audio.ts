@@ -1,21 +1,78 @@
 import { BurstChimePack, ExhaustTune, SurfaceKind, VehicleArchetype } from '../core/types';
 
+function makeSoftClipCurve(amount = 1.6, samples = 256): Float32Array<ArrayBuffer> {
+  const curve = new Float32Array(new ArrayBuffer(samples * 4));
+  const denom = Math.tanh(amount);
+  for (let i = 0; i < samples; i++) {
+    const x = (i / (samples - 1)) * 2 - 1;
+    curve[i] = Math.tanh(x * amount) / denom;
+  }
+  return curve;
+}
+
+function makeReverbImpulseResponse(ctx: AudioContext, durationSec = 1.15, decay = 2.8): AudioBuffer {
+  const length = Math.max(1, Math.floor(ctx.sampleRate * durationSec));
+  const buffer = ctx.createBuffer(2, length, ctx.sampleRate);
+  for (let ch = 0; ch < 2; ch++) {
+    const data = buffer.getChannelData(ch);
+    let lp = 0;
+    for (let i = 0; i < length; i++) {
+      const t = i / length;
+      const env = Math.pow(1 - t, decay);
+      // Early tunnel slap reflections + smooth diffuse tail
+      const slap =
+        i === Math.floor(ctx.sampleRate * (ch === 0 ? 0.042 : 0.051)) ? 0.55
+          : i === Math.floor(ctx.sampleRate * (ch === 0 ? 0.089 : 0.098)) ? 0.32
+            : 0;
+      const white = Math.random() * 2 - 1;
+      lp = lp * 0.68 + white * 0.32;
+      data[i] = (lp * 0.55 + slap) * env;
+    }
+  }
+  return buffer;
+}
+
+const MUSIC_TRACKS = [
+  // Synthwave drive
+  [55, 55, 65.4, 55, 73.4, 55, 65.4, 49],
+  // Phonk drift bass
+  [41.2, 41.2, 49, 41.2, 55, 55, 49, 36.7],
+  // Midnight overdrive
+  [65.4, 65.4, 73.4, 82.4, 98, 82.4, 73.4, 65.4],
+];
+
+const MUSIC_STEP_SEC = 0.128;
+const MUSIC_LOOKAHEAD_SEC = 0.12;
+const MUSIC_TICK_MS = 25;
+
 export class ProceduralAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private masterCompressor: DynamicsCompressorNode | null = null;
+  private masterClipper: WaveShaperNode | null = null;
   private sfxGain: GainNode | null = null;
   private musicGain: GainNode | null = null;
+
+  // Tunnel / overpass reverb IR send + slapback echo
+  private reverbConvolver: ConvolverNode | null = null;
+  private reverbWet: GainNode | null = null;
   private echoDelay: DelayNode | null = null;
   private echoFeedback: GainNode | null = null;
   private echoWet: GainNode | null = null;
 
+  // Engine dual-oscillator synth + load saturation + intake rush + turbo spool
   private engineOsc1: OscillatorNode | null = null;
   private engineOsc2: OscillatorNode | null = null;
-  private turboOsc: OscillatorNode | null = null;
-  private turboGain: GainNode | null = null;
+  private engineDriveShaper: WaveShaperNode | null = null;
   private engineFilter: BiquadFilterNode | null = null;
   private engineGain: GainNode | null = null;
+  private intakeSource: AudioBufferSourceNode | null = null;
+  private intakeFilter: BiquadFilterNode | null = null;
+  private intakeGain: GainNode | null = null;
+  private turboOsc: OscillatorNode | null = null;
+  private turboGain: GainNode | null = null;
 
+  // Tire screech & surface rolling noise
   private screechSource: AudioBufferSourceNode | null = null;
   private screechFilter: BiquadFilterNode | null = null;
   private screechGain: GainNode | null = null;
@@ -24,11 +81,14 @@ export class ProceduralAudioEngine {
   private surfaceFilter: BiquadFilterNode | null = null;
   private surfaceGain: GainNode | null = null;
 
+  // Spatial Doppler police siren with StereoPannerNode
   private sirenOsc: OscillatorNode | null = null;
   private sirenGain: GainNode | null = null;
+  private sirenPanner: StereoPannerNode | null = null;
 
   private noiseBuffer: AudioBuffer | null = null;
   private musicTimer: number | null = null;
+  private musicNextNoteTime = 0;
   private musicStep = 0;
   private musicTrackIndex = 0;
   private musicIntensity = 0.25;
@@ -40,6 +100,9 @@ export class ProceduralAudioEngine {
   private sfxVol = 0.85;
   private musicVol = 0.42;
   private lastExhaustPopTime = 0;
+  private lastBovTime = 0;
+  private prevRpm = 0;
+  private revTimers: number[] = [];
 
   public unlock(): void {
     if (this.unlocked || typeof window === 'undefined') return;
@@ -50,19 +113,33 @@ export class ProceduralAudioEngine {
       const ctx = new AC();
       this.ctx = ctx;
 
+      // Mastering bus: sfx + music -> masterGain -> soft-clipper -> compressor -> destination
       this.masterGain = ctx.createGain();
+      this.masterClipper = ctx.createWaveShaper();
+      this.masterClipper.curve = makeSoftClipCurve(1.45, 256);
+      this.masterClipper.oversample = '2x';
+
+      this.masterCompressor = ctx.createDynamicsCompressor();
+      this.masterCompressor.threshold.value = -14;
+      this.masterCompressor.knee.value = 18;
+      this.masterCompressor.ratio.value = 4.5;
+      this.masterCompressor.attack.value = 0.008;
+      this.masterCompressor.release.value = 0.14;
+
       this.sfxGain = ctx.createGain();
       this.musicGain = ctx.createGain();
 
       this.sfxGain.connect(this.masterGain);
       this.musicGain.connect(this.masterGain);
-      this.masterGain.connect(ctx.destination);
+      this.masterGain.connect(this.masterClipper);
+      this.masterClipper.connect(this.masterCompressor);
+      this.masterCompressor.connect(ctx.destination);
 
-      // Subtle tunnel / overpass canyon echo send bus
+      // Tunnel / overpass canyon echo + stereo convolution reverb send bus
       this.echoDelay = ctx.createDelay(0.45);
-      this.echoDelay.delayTime.value = 0.14;
+      this.echoDelay.delayTime.value = 0.135;
       this.echoFeedback = ctx.createGain();
-      this.echoFeedback.gain.value = 0.28;
+      this.echoFeedback.gain.value = 0.24;
       this.echoWet = ctx.createGain();
       this.echoWet.gain.value = 0.0;
       this.sfxGain.connect(this.echoDelay);
@@ -71,9 +148,17 @@ export class ProceduralAudioEngine {
       this.echoDelay.connect(this.echoWet);
       this.echoWet.connect(this.masterGain);
 
+      this.reverbConvolver = ctx.createConvolver();
+      this.reverbConvolver.buffer = makeReverbImpulseResponse(ctx, 1.15, 2.75);
+      this.reverbWet = ctx.createGain();
+      this.reverbWet.gain.value = 0.02;
+      this.sfxGain.connect(this.reverbConvolver);
+      this.reverbConvolver.connect(this.reverbWet);
+      this.reverbWet.connect(this.masterGain);
+
       this.applyVolumes();
 
-      // Pre-build reusable noise buffer for screech, road texture, crashes, exhaust pops
+      // Pre-build reusable noise buffer for screech, intake rush, road texture, crashes, exhaust pops
       const bufSize = ctx.sampleRate * 1.5;
       const buf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
       const data = buf.getChannelData(0);
@@ -82,9 +167,11 @@ export class ProceduralAudioEngine {
       }
       this.noiseBuffer = buf;
 
-      // Engine continuous dual-oscillator harmonic synth
+      // Engine continuous dual-oscillator harmonic synth with gentle load saturation
       this.engineOsc1 = ctx.createOscillator();
       this.engineOsc2 = ctx.createOscillator();
+      this.engineDriveShaper = ctx.createWaveShaper();
+      this.engineDriveShaper.curve = makeSoftClipCurve(2.2, 256);
       this.engineFilter = ctx.createBiquadFilter();
       this.engineGain = ctx.createGain();
 
@@ -99,12 +186,28 @@ export class ProceduralAudioEngine {
 
       this.engineGain.gain.value = 0.0;
 
-      this.engineOsc1.connect(this.engineFilter);
-      this.engineOsc2.connect(this.engineFilter);
+      this.engineOsc1.connect(this.engineDriveShaper);
+      this.engineOsc2.connect(this.engineDriveShaper);
+      this.engineDriveShaper.connect(this.engineFilter);
       this.engineFilter.connect(this.engineGain);
       this.engineGain.connect(this.sfxGain);
       this.engineOsc1.start();
       this.engineOsc2.start();
+
+      // Intake rush noise loop scaling with RPM
+      this.intakeSource = ctx.createBufferSource();
+      this.intakeSource.buffer = this.noiseBuffer;
+      this.intakeSource.loop = true;
+      this.intakeFilter = ctx.createBiquadFilter();
+      this.intakeFilter.type = 'bandpass';
+      this.intakeFilter.frequency.value = 950;
+      this.intakeFilter.Q.value = 0.9;
+      this.intakeGain = ctx.createGain();
+      this.intakeGain.gain.value = 0;
+      this.intakeSource.connect(this.intakeFilter);
+      this.intakeFilter.connect(this.intakeGain);
+      this.intakeGain.connect(this.sfxGain);
+      this.intakeSource.start();
 
       // Turbo spool whine oscillator
       this.turboOsc = ctx.createOscillator();
@@ -146,14 +249,21 @@ export class ProceduralAudioEngine {
       this.surfaceGain.connect(this.sfxGain);
       this.surfaceSource.start();
 
-      // Distant police siren synth
+      // Spatial Doppler police siren synth with StereoPannerNode
       this.sirenOsc = ctx.createOscillator();
       this.sirenOsc.type = 'sine';
       this.sirenOsc.frequency.value = 680;
       this.sirenGain = ctx.createGain();
       this.sirenGain.gain.value = 0;
       this.sirenOsc.connect(this.sirenGain);
-      this.sirenGain.connect(this.sfxGain);
+      if (typeof ctx.createStereoPanner === 'function') {
+        this.sirenPanner = ctx.createStereoPanner();
+        this.sirenPanner.pan.value = 0;
+        this.sirenGain.connect(this.sirenPanner);
+        this.sirenPanner.connect(this.sfxGain);
+      } else {
+        this.sirenGain.connect(this.sfxGain);
+      }
       this.sirenOsc.start();
 
       this.unlocked = true;
@@ -216,91 +326,104 @@ export class ProceduralAudioEngine {
   }
 
   public nextTrack(): number {
-    this.musicTrackIndex = (this.musicTrackIndex + 1) % 3;
+    this.musicTrackIndex = (this.musicTrackIndex + 1) % MUSIC_TRACKS.length;
     return this.musicTrackIndex;
   }
 
+  private scheduleMusicStep(noteTime: number, stepIdx: number): void {
+    if (!this.ctx || !this.musicGain) return;
+    const bass = MUSIC_TRACKS[this.musicTrackIndex][stepIdx % 8];
+    const step = stepIdx % 16;
+
+    // Kick on 0, 4, 8, 12
+    if (step % 4 === 0) {
+      const kick = this.ctx.createOscillator();
+      const kg = this.ctx.createGain();
+      kick.frequency.setValueAtTime(135, noteTime);
+      kick.frequency.exponentialRampToValueAtTime(42, noteTime + 0.14);
+      kg.gain.setValueAtTime(0.32, noteTime);
+      kg.gain.exponentialRampToValueAtTime(0.001, noteTime + 0.18);
+      kick.connect(kg);
+      kg.connect(this.musicGain);
+      kick.start(noteTime);
+      kick.stop(noteTime + 0.2);
+    }
+
+    // Snappy offbeat hat
+    if (step % 2 === 1 && this.noiseBuffer) {
+      const hat = this.ctx.createBufferSource();
+      hat.buffer = this.noiseBuffer;
+      const hf = this.ctx.createBiquadFilter();
+      hf.type = 'highpass';
+      hf.frequency.value = 6500;
+      const hg = this.ctx.createGain();
+      hg.gain.setValueAtTime(0.06, noteTime);
+      hg.gain.exponentialRampToValueAtTime(0.001, noteTime + 0.045);
+      hat.connect(hf);
+      hf.connect(hg);
+      hg.connect(this.musicGain);
+      hat.start(noteTime);
+      hat.stop(noteTime + 0.05);
+    }
+
+    // Driving bassline
+    const osc = this.ctx.createOscillator();
+    const bf = this.ctx.createBiquadFilter();
+    const bg = this.ctx.createGain();
+    osc.type = this.musicTrackIndex === 1 ? 'sawtooth' : 'square';
+    osc.frequency.setValueAtTime(bass * (step % 2 === 0 ? 1 : 2), noteTime);
+    bf.type = 'lowpass';
+    bf.frequency.setValueAtTime(step % 4 === 0 ? 680 : 380, noteTime);
+    bg.gain.setValueAtTime(0.11, noteTime);
+    bg.gain.exponentialRampToValueAtTime(0.001, noteTime + 0.15);
+    osc.connect(bf);
+    bf.connect(bg);
+    bg.connect(this.musicGain);
+    osc.start(noteTime);
+    osc.stop(noteTime + 0.16);
+
+    // Adaptive multi-stem arp/lead fading in at high speed, Burst, Heat or Lockdown
+    if ((this.musicIntensity > 0.48 || this.musicPursuit) && step % 2 === 0) {
+      const arp = this.ctx.createOscillator();
+      const ag = this.ctx.createGain();
+      const arpMul = this.musicPursuit ? (step % 4 === 0 ? 4 : 3.75) : (step % 4 === 0 ? 4 : 3);
+      arp.type = this.musicPursuit ? 'sawtooth' : 'triangle';
+      arp.frequency.setValueAtTime(bass * arpMul, noteTime);
+      const leadVol = (this.musicPursuit ? 0.06 : 0.045) * Math.max(0.35, this.musicIntensity);
+      ag.gain.setValueAtTime(leadVol, noteTime);
+      ag.gain.exponentialRampToValueAtTime(0.001, noteTime + 0.11);
+      arp.connect(ag);
+      ag.connect(this.musicGain);
+      arp.start(noteTime);
+      arp.stop(noteTime + 0.12);
+    }
+  }
+
   private startMusicLoop(): void {
-    if (this.musicTimer !== null) return;
-    const tracks = [
-      // Synthwave drive
-      [55, 55, 65.4, 55, 73.4, 55, 65.4, 49],
-      // Phonk drift bass
-      [41.2, 41.2, 49, 41.2, 55, 55, 49, 36.7],
-      // Midnight overdrive
-      [65.4, 65.4, 73.4, 82.4, 98, 82.4, 73.4, 65.4],
-    ];
-    this.musicTimer = window.setInterval(() => {
-      if (!this.ctx || !this.musicGain || this.muted || this.ctx.state !== 'running') return;
-      const now = this.ctx.currentTime;
-      const bass = tracks[this.musicTrackIndex][this.musicStep % 8];
-      const step = this.musicStep % 16;
+    if (this.musicTimer !== null || !this.ctx) return;
+    this.musicNextNoteTime = this.ctx.currentTime + 0.05;
 
-      // Kick on 0, 4, 8, 12
-      if (step % 4 === 0) {
-        const kick = this.ctx.createOscillator();
-        const kg = this.ctx.createGain();
-        kick.frequency.setValueAtTime(135, now);
-        kick.frequency.exponentialRampToValueAtTime(42, now + 0.14);
-        kg.gain.setValueAtTime(0.32, now);
-        kg.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
-        kick.connect(kg);
-        kg.connect(this.musicGain);
-        kick.start(now);
-        kick.stop(now + 0.2);
+    const tick = () => {
+      if (!this.ctx || !this.unlocked) {
+        this.musicTimer = null;
+        return;
       }
-
-      // Snappy offbeat hat
-      if (step % 2 === 1 && this.noiseBuffer) {
-        const hat = this.ctx.createBufferSource();
-        hat.buffer = this.noiseBuffer;
-        const hf = this.ctx.createBiquadFilter();
-        hf.type = 'highpass';
-        hf.frequency.value = 6500;
-        const hg = this.ctx.createGain();
-        hg.gain.setValueAtTime(0.06, now);
-        hg.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
-        hat.connect(hf);
-        hf.connect(hg);
-        hg.connect(this.musicGain);
-        hat.start(now);
-        hat.stop(now + 0.05);
+      if (!this.muted && this.ctx.state === 'running') {
+        const now = this.ctx.currentTime;
+        // Re-sync cleanly if tab was backgrounded
+        if (this.musicNextNoteTime < now - 0.1) {
+          this.musicNextNoteTime = now + 0.04;
+        }
+        while (this.musicNextNoteTime < now + MUSIC_LOOKAHEAD_SEC) {
+          this.scheduleMusicStep(this.musicNextNoteTime, this.musicStep);
+          this.musicNextNoteTime += MUSIC_STEP_SEC;
+          this.musicStep++;
+        }
       }
+      this.musicTimer = window.setTimeout(tick, MUSIC_TICK_MS);
+    };
 
-      // Driving bassline
-      const osc = this.ctx.createOscillator();
-      const bf = this.ctx.createBiquadFilter();
-      const bg = this.ctx.createGain();
-      osc.type = this.musicTrackIndex === 1 ? 'sawtooth' : 'square';
-      osc.frequency.setValueAtTime(bass * (step % 2 === 0 ? 1 : 2), now);
-      bf.type = 'lowpass';
-      bf.frequency.setValueAtTime(step % 4 === 0 ? 680 : 380, now);
-      bg.gain.setValueAtTime(0.11, now);
-      bg.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
-      osc.connect(bf);
-      bf.connect(bg);
-      bg.connect(this.musicGain);
-      osc.start(now);
-      osc.stop(now + 0.16);
-
-      // Adaptive multi-stem arp/lead fading in at high speed, Burst, Heat or Lockdown
-      if ((this.musicIntensity > 0.48 || this.musicPursuit) && step % 2 === 0) {
-        const arp = this.ctx.createOscillator();
-        const ag = this.ctx.createGain();
-        const arpMul = this.musicPursuit ? (step % 4 === 0 ? 4 : 3.75) : (step % 4 === 0 ? 4 : 3);
-        arp.type = this.musicPursuit ? 'sawtooth' : 'triangle';
-        arp.frequency.setValueAtTime(bass * arpMul, now);
-        const leadVol = (this.musicPursuit ? 0.06 : 0.045) * Math.max(0.35, this.musicIntensity);
-        ag.gain.setValueAtTime(leadVol, now);
-        ag.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
-        arp.connect(ag);
-        ag.connect(this.musicGain);
-        arp.start(now);
-        arp.stop(now + 0.12);
-      }
-
-      this.musicStep++;
-    }, 128);
+    this.musicTimer = window.setTimeout(tick, MUSIC_TICK_MS);
   }
 
   public updateDriving(
@@ -315,7 +438,8 @@ export class ProceduralAudioEngine {
     surfaceKind: SurfaceKind = 'tarmac',
     underCover = false,
     nearestCopDist = 80,
-    nearestCopRelVel = 0
+    nearestCopRelVel = 0,
+    nearestCopPan = 0
   ): void {
     if (!this.ctx || !this.engineOsc1 || !this.engineOsc2 || !this.engineFilter || !this.engineGain) return;
     if (this.ctx.state !== 'running') return;
@@ -326,12 +450,19 @@ export class ProceduralAudioEngine {
     this.engineOsc1.frequency.setTargetAtTime(targetHz, now, 0.04);
     this.engineOsc2.frequency.setTargetAtTime(targetHz * (recipe.ratio2 + exhaust.harmonicRasp * 0.25), now, 0.04);
     this.engineFilter.frequency.setTargetAtTime(
-      260 + rpm * 1250 + exhaust.harmonicRasp * 850,
+      260 + rpm * 1280 + exhaust.harmonicRasp * 850,
       now,
       0.05
     );
-    const vol = activeGame ? 0.08 + rpm * 0.1 : 0.0;
+    const vol = activeGame ? 0.075 + rpm * 0.095 : 0.0;
     this.engineGain.gain.setTargetAtTime(vol, now, 0.06);
+
+    // RPM-linked intake rush air noise
+    if (this.intakeGain && this.intakeFilter) {
+      const intakeVol = activeGame ? Math.max(0, (rpm - 0.25) * 0.045) : 0;
+      this.intakeFilter.frequency.setTargetAtTime(620 + rpm * 2100, now, 0.06);
+      this.intakeGain.gain.setTargetAtTime(intakeVol, now, 0.07);
+    }
 
     // Turbo spool whine scaling with RPM & exhaust turboFlutter tune
     if (this.turboOsc && this.turboGain) {
@@ -340,9 +471,25 @@ export class ProceduralAudioEngine {
       this.turboGain.gain.setTargetAtTime(turboVol, now, 0.08);
     }
 
-    // Tunnel / overpass echo ambience
+    // Turbo blow-off valve flutter on rapid throttle lift-off from boost
+    if (
+      activeGame &&
+      this.prevRpm > 0.72 &&
+      rpm < this.prevRpm - 0.14 &&
+      exhaust.turboFlutter > 0.2 &&
+      now - this.lastBovTime > 0.45
+    ) {
+      this.lastBovTime = now;
+      this.playTurboBlowOff(exhaust.turboFlutter);
+    }
+    this.prevRpm = rpm;
+
+    // Tunnel / overpass echo + convolution reverb wet blend
     if (this.echoWet) {
-      this.echoWet.gain.setTargetAtTime(activeGame && underCover ? 0.22 : 0.03, now, 0.12);
+      this.echoWet.gain.setTargetAtTime(activeGame && underCover ? 0.18 : 0.015, now, 0.12);
+    }
+    if (this.reverbWet) {
+      this.reverbWet.gain.setTargetAtTime(activeGame && underCover ? 0.34 : 0.035, now, 0.16);
     }
 
     // Adaptive music intensity stem
@@ -381,7 +528,7 @@ export class ProceduralAudioEngine {
       this.surfaceGain.gain.setTargetAtTime(targetRoadVol, now, 0.08);
     }
 
-    // Spatial Doppler police siren sweep
+    // Spatial Doppler + stereo-panned police siren sweep
     if (this.sirenOsc && this.sirenGain) {
       if (activeGame && pursuitActive) {
         const wail = Math.sin(nowSec * 4.2) * 240;
@@ -389,9 +536,36 @@ export class ProceduralAudioEngine {
         const atten = Math.max(0.15, Math.min(1, 1 - nearestCopDist / 220));
         this.sirenOsc.frequency.setTargetAtTime(790 + wail + doppler, now, 0.05);
         this.sirenGain.gain.setTargetAtTime(0.065 * atten, now, 0.1);
+        if (this.sirenPanner) {
+          this.sirenPanner.pan.setTargetAtTime(Math.max(-1, Math.min(1, nearestCopPan)), now, 0.08);
+        }
       } else {
         this.sirenGain.gain.setTargetAtTime(0, now, 0.12);
       }
+    }
+  }
+
+  public playTurboBlowOff(intensity = 0.7): void {
+    if (!this.ctx || !this.sfxGain || !this.noiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
+    for (let i = 0; i < 3; i++) {
+      const t = now + i * 0.052;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const flt = this.ctx.createBiquadFilter();
+      flt.type = 'bandpass';
+      flt.frequency.setValueAtTime(2200 - i * 320, t);
+      flt.Q.value = 3.2;
+      const g = this.ctx.createGain();
+      const peak = (0.075 - i * 0.018) * Math.min(1, intensity);
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(peak, t + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.048);
+      src.connect(flt);
+      flt.connect(g);
+      g.connect(this.sfxGain);
+      src.start(t);
+      src.stop(t + 0.052);
     }
   }
 
@@ -457,8 +631,8 @@ export class ProceduralAudioEngine {
     osc2.start(now);
     osc.stop(now + 0.92);
     osc2.stop(now + 0.92);
-    window.setTimeout(() => this.playExhaustPop(exhaust.overrunPop, exhaust.turboFlutter), 390);
-    window.setTimeout(() => this.playExhaustPop(exhaust.overrunPop * 0.8, 0), 500);
+    this.revTimers.push(window.setTimeout(() => this.playExhaustPop(exhaust.overrunPop, exhaust.turboFlutter), 390));
+    this.revTimers.push(window.setTimeout(() => this.playExhaustPop(exhaust.overrunPop * 0.8, 0), 500));
   }
 
   public playBurstChime(tier: 1 | 2 | 3, pack: BurstChimePack): void {
@@ -579,12 +753,15 @@ export class ProceduralAudioEngine {
 
   public dispose(): void {
     if (this.musicTimer !== null) {
-      window.clearInterval(this.musicTimer);
+      window.clearTimeout(this.musicTimer);
       this.musicTimer = null;
     }
+    for (const tid of this.revTimers) window.clearTimeout(tid);
+    this.revTimers = [];
     try {
       this.engineOsc1?.stop();
       this.engineOsc2?.stop();
+      this.intakeSource?.stop();
       this.turboOsc?.stop();
       this.screechSource?.stop();
       this.surfaceSource?.stop();

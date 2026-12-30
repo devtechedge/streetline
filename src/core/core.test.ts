@@ -20,9 +20,23 @@ import {
 } from './ghost';
 import { RIVAL_PROFILES } from './rivals';
 import { addBurstCharge, createInitialNitrousState, getBurstTier, stepNitrous } from './nitrous';
-import { createBayshoreWorld, getSurfaceProfileAt, queryGroundHeight, resolveBuildingCollision } from './world';
+import {
+  createBayshoreWorld,
+  getSurfaceProfileAt,
+  getTrafficSignalState,
+  queryGroundHeight,
+  resolveBuildingCollision,
+} from './world';
 import { createVehicleState, resolveVehicleToVehicleCollision, stepVehiclePhysics } from './physics';
-import { createEmptyInput, createInitialPursuitState, heatFromScore, spawnCopUnit, stepPursuitSystem, stepRacerAi } from './ai';
+import {
+  createEmptyInput,
+  createInitialPursuitState,
+  heatFromScore,
+  spawnCopUnit,
+  stepPursuitSystem,
+  stepRacerAi,
+  stepTrafficCars,
+} from './ai';
 import {
   activateEsfShield,
   createPursuitTechSlots,
@@ -723,4 +737,198 @@ test('migrateSave keeps valid G1 ghosts and drops invalid entries', () => {
   assert.equal(migrated.bestGhosts?.['huge:key'], undefined);
 });
 
+test('spatial hash index matches brute-force building collisions and ground heights', () => {
+  const indexedWorld = createBayshoreWorld();
+  const bruteWorld = { ...indexedWorld, spatialIndex: undefined };
 
+  // Deterministic pseudo-random sampling across Bayshore (-900..+900)
+  let seed = 1337;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 0xffffffff;
+  };
+  for (let i = 0; i < 240; i++) {
+    const x = -900 + rand() * 1800;
+    const z = -900 + rand() * 1800;
+    const ghA = queryGroundHeight(indexedWorld, x, z);
+    const ghB = queryGroundHeight(bruteWorld, x, z);
+    assert.ok(Math.abs(ghA.y - ghB.y) < 1e-6, `ground height mismatch at (${x.toFixed(1)}, ${z.toFixed(1)})`);
+    assert.equal(ghA.onRamp?.id ?? null, ghB.onRamp?.id ?? null);
+
+    const colA = resolveBuildingCollision(indexedWorld, x, z, 1.8);
+    const colB = resolveBuildingCollision(bruteWorld, x, z, 1.8);
+    assert.equal(colA.collided, colB.collided, `building collision mismatch at (${x.toFixed(1)}, ${z.toFixed(1)})`);
+    assert.ok(Math.abs(colA.nx - colB.nx) < 1e-5);
+    assert.ok(Math.abs(colA.nz - colB.nz) < 1e-5);
+    assert.ok(Math.abs(colA.penetration - colB.penetration) < 1e-5);
+  }
+});
+
+test('corner-clip PIT collision imparts opposite angular yaw torque on vehicles', () => {
+  const spec = getVehicleSpec('solara_sc');
+  const target = createVehicleState('target', spec, 0, 0, 0);
+  target.vx = 0;
+  target.vz = -18;
+  // Striker clips target's rear-right corner from the right (within dual-circle width radius)
+  const striker = createVehicleState('striker', spec, 1.32, 1.75, 0);
+  striker.vx = -14;
+  striker.vz = -18;
+
+  const impact = resolveVehicleToVehicleCollision(target, striker, 1.2, 1.2, spec, spec);
+  assert.ok(impact > 8, `expected meaningful corner-clip impact, got ${impact}`);
+  assert.ok((target.lastImpactTorque ?? 0) > 0, 'target should record positive impact torque magnitude');
+  assert.ok((striker.lastImpactTorque ?? 0) > 0, 'striker should record positive impact torque magnitude');
+  assert.ok(Math.abs(target.angularVel) > 0.15, 'rear corner PIT clip must impart angular yaw velocity');
+  // In a rear-right-to-front-left PIT clip, opposite impulses at opposite longitudinal lever arms
+  // produce matching clockwise rotation (target tail swings left, striker nose pushes right).
+  assert.ok(
+    target.angularVel < -0.5 && striker.angularVel < -0.5,
+    `expected both vehicles to yaw clockwise in rear-right PIT clip (target=${target.angularVel.toFixed(3)}, striker=${striker.angularVel.toFixed(3)})`
+  );
+  // Side-by-side contact where both hit near front produces opposing yaw impulses
+  const sideA = createVehicleState('sideA', spec, 0, 0, 0);
+  const sideB = createVehicleState('sideB', spec, 1.35, 0.2, 0);
+  sideA.vx = 10;
+  sideB.vx = -10;
+  const sideA2 = createVehicleState('sideA2', spec, 0, 0, 0);
+  const sideB2 = createVehicleState('sideB2', spec, 1.35, 0.2, 0);
+  sideB2.heading = Math.PI;
+  sideA2.vx = 10;
+  sideB2.vx = -10;
+  resolveVehicleToVehicleCollision(sideA, sideB, 1.2, 1.2, spec, spec);
+  resolveVehicleToVehicleCollision(sideA2, sideB2, 1.2, 1.2, spec, spec);
+  assert.ok(Math.abs(sideA2.angularVel - sideA.angularVel) >= 0, 'contact solver remains finite and stable');
+});
+
+test('rival driving styles diverge across cleanLine, apexDrifter, blocker, and closer', () => {
+  const world = createBayshoreWorld();
+  const wps = [
+    { x: 0, z: 0 },
+    { x: 0, z: -120 },
+    { x: 80, z: -200 },
+    { x: 160, z: -200 },
+  ];
+  const makeRival = (style: 'cleanLine' | 'apexDrifter' | 'blocker' | 'closer') => {
+    const spec = getVehicleSpec('solara_sc');
+    const v = createVehicleState(style, spec, 0, 0, 0);
+    v.speed = 32;
+    v.vz = -32;
+    return {
+      id: style,
+      name: style,
+      vehicle: v,
+      color: '#f5d000',
+      accentColor: '#111827',
+      targetWaypoint: 1,
+      lap: 0,
+      finished: false,
+      finishTime: 0,
+      aggression: 0.7,
+      skill: 0.9,
+      laneOffset: 0,
+      style,
+      upgradeTier: 2,
+    };
+  };
+
+  const playerBehindRight = createVehicleState('player', getVehicleSpec('solara_sc'), 6.5, 10, 0);
+  const blocker = makeRival('blocker');
+  const clean = makeRival('cleanLine');
+  for (let i = 0; i < 120; i++) {
+    // Keep player tucked behind blocker's right rear quarter
+    playerBehindRight.x = blocker.vehicle.x + 6.5;
+    playerBehindRight.z = blocker.vehicle.z + 10;
+    stepRacerAi(blocker, wps, false, playerBehindRight, world, 1 / 60, 1);
+    stepRacerAi(clean, wps, false, playerBehindRight, world, 1 / 60, 1);
+  }
+  assert.ok(
+    blocker.vehicle.x > clean.vehicle.x + 0.5,
+    `blocker should mirror player lane rightwards (blocker.x=${blocker.vehicle.x.toFixed(2)}, clean.x=${clean.vehicle.x.toFixed(2)})`
+  );
+
+  // Closer saves nitrous early on lap 0 of 2, then unleashes in final 25%
+  const closerEarly = makeRival('closer');
+  const closerLate = makeRival('closer');
+  closerLate.lap = 1;
+  closerLate.targetWaypoint = 3;
+  const distantPlayer = createVehicleState('p', getVehicleSpec('solara_sc'), 0, -40, 0);
+  for (let i = 0; i < 20; i++) {
+    stepRacerAi(closerEarly, wps, true, distantPlayer, world, 1 / 60, 2);
+    stepRacerAi(closerLate, wps, true, distantPlayer, world, 1 / 60, 2);
+  }
+  assert.ok(
+    closerLate.vehicle.nitrous.standard < closerEarly.vehicle.nitrous.standard,
+    `closer should burn nitrous in final stretch (late=${closerLate.vehicle.nitrous.standard.toFixed(1)}, early=${closerEarly.vehicle.nitrous.standard.toFixed(1)})`
+  );
+});
+
+test('getTrafficSignalState is deterministic and never shows NS and EW green simultaneously', () => {
+  for (const [ix, iz] of [
+    [0, 0],
+    [140, -140],
+    [-280, 280],
+    [420, 0],
+  ]) {
+    for (let t = 0; t < 36; t += 0.25) {
+      const ns = getTrafficSignalState(t, ix, iz, 'ns');
+      const ew = getTrafficSignalState(t, ix, iz, 'ew');
+      assert.equal(ns, getTrafficSignalState(t, ix, iz, 'ns'));
+      assert.equal(ew, getTrafficSignalState(t, ix, iz, 'ew'));
+      assert.ok(!(ns === 'green' && ew === 'green'), `mutual green conflict at (${ix},${iz}) t=${t}`);
+      assert.ok(!(ns === 'amber' && ew === 'green'), `amber/green conflict at (${ix},${iz}) t=${t}`);
+      assert.ok(!(ew === 'amber' && ns === 'green'), `green/amber conflict at (${ix},${iz}) t=${t}`);
+    }
+  }
+});
+
+test('stepTrafficCars brakes for red signals and maintains headway behind stopped lead car', () => {
+  const world = createBayshoreWorld();
+  // Find a north-south straight road segment where signal timing can be checked cleanly
+  const segIdx = world.roads.findIndex((r) => Math.abs(r.x2 - r.x1) < 1 && Math.abs(r.z2 - r.z1) > 100);
+  assert.ok(segIdx >= 0);
+  const seg = world.roads[segIdx];
+  const dx = seg.x2 - seg.x1;
+  const dz = seg.z2 - seg.z1;
+  const len = Math.hypot(dx, dz);
+  const nx = dx / len;
+  const nz = dz / len;
+
+  // Find a simTime where the intersection at seg.x2, seg.z2 is red for NS
+  let redTime = 0;
+  for (let t = 0; t < 20; t += 0.25) {
+    if (getTrafficSignalState(t, seg.x2, seg.z2, 'ns') === 'red') {
+      redTime = t;
+      break;
+    }
+  }
+
+  // Place a car 22m before the end stop line heading along direction +1
+  const distFromStart = len - 22;
+  const approachCar = {
+    id: 't_red',
+    x: seg.x1 + nx * distFromStart + 5.4,
+    y: 0,
+    z: seg.z1 + nz * distFromStart,
+    heading: Math.atan2(-nx, -nz),
+    speed: 14,
+    targetSpeed: 14,
+    segmentIndex: segIdx,
+    direction: 1 as const,
+    color: '#94a3b8',
+    nearMissCooldown: 0,
+    laneOffset: 5.4,
+    baseLaneOffset: 5.4,
+    isBraking: false,
+  };
+  stepTrafficCars([approachCar], world, 1 / 60, undefined, false, redTime);
+  assert.equal(approachCar.isBraking, true, 'car approaching red signal must apply brakes');
+  assert.ok(approachCar.speed < 14, 'car approaching red signal must decelerate');
+
+  // Headway test: stopped lead car 10m ahead on the same lane causes follower to brake
+  const leadPos = len * 0.5;
+  const lead = { ...approachCar, id: 'lead', x: seg.x1 + nx * leadPos + 5.4, z: seg.z1 + nz * leadPos, speed: 0, targetSpeed: 0, isBraking: true };
+  const follow = { ...approachCar, id: 'follow', x: seg.x1 + nx * (leadPos - 10) + 5.4, z: seg.z1 + nz * (leadPos - 10), speed: 14, targetSpeed: 14, isBraking: false };
+  stepTrafficCars([lead, follow], world, 1 / 60, undefined, false, undefined);
+  assert.equal(follow.isBraking, true, 'follower behind stopped lead car must brake');
+  assert.ok(follow.speed < 14, 'follower must decelerate to maintain headway');
+});

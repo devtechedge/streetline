@@ -63,6 +63,18 @@ export function MapOverlay({ save, onLaunchMode, onUpdateSave, onResetSave, onGa
   }, [listeningKey, save, onUpdateSave]);
 
   useEffect(() => {
+    if (listeningKey || listeningAction) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [listeningKey, listeningAction, onClose]);
+
+  useEffect(() => {
     if (!listeningAction) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.code === 'Escape') {
@@ -170,12 +182,12 @@ export function MapOverlay({ save, onLaunchMode, onUpdateSave, onResetSave, onGa
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex items-center gap-1 px-5 py-2 border-b border-white/10 bg-black/30">
+        <div className="flex flex-wrap items-center gap-1 px-3 sm:px-5 py-2 border-b border-white/10 bg-black/30">
           {[
-            { id: 'events' as MapTab, label: '7 Modes & Races', icon: Flag },
-            { id: 'contracts' as MapTab, label: 'Contracts', icon: CheckCircle2 },
-            { id: 'pass' as MapTab, label: `Speed Pass T${save.speedPassTier}`, icon: Trophy },
-            { id: 'settings' as MapTab, label: 'Settings', icon: Settings },
+            { id: 'events' as MapTab, label: '7 Modes & Races', shortLabel: 'Events', icon: Flag },
+            { id: 'contracts' as MapTab, label: 'Contracts', shortLabel: 'Contracts', icon: CheckCircle2 },
+            { id: 'pass' as MapTab, label: `Speed Pass T${save.speedPassTier}`, shortLabel: `Pass T${save.speedPassTier}`, icon: Trophy },
+            { id: 'settings' as MapTab, label: 'Settings', shortLabel: 'Settings', icon: Settings },
           ].map((t) => {
             const Icon = t.icon;
             return (
@@ -183,17 +195,19 @@ export function MapOverlay({ save, onLaunchMode, onUpdateSave, onResetSave, onGa
                 key={t.id}
                 type="button"
                 onClick={() => setTab(t.id)}
-                className={`px-3.5 py-1.5 text-xs font-display uppercase inline-flex items-center gap-1.5 cursor-pointer ${
+                className={`px-2.5 sm:px-3.5 py-1.5 text-[11px] sm:text-xs font-display uppercase inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
                   tab === t.id ? 'bg-[#f5d000] text-[#0c0e12]' : 'text-slate-300 hover:bg-white/10'
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" /> {t.label}
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span className="sm:hidden">{t.shortLabel}</span>
+                <span className="hidden sm:inline">{t.label}</span>
               </button>
             );
           })}
 
           {/* Day / Sunset / Night Quick Switch */}
-          <div className="ml-auto flex items-center gap-1">
+          <div className="ml-auto flex items-center gap-0.5 shrink-0">
             {([
               { id: 'day' as TimeOfDay, icon: Sun, label: 'Day' },
               { id: 'sunset' as TimeOfDay, icon: Sunset, label: 'Sunset' },
@@ -471,7 +485,7 @@ export function MapOverlay({ save, onLaunchMode, onUpdateSave, onResetSave, onGa
                     </span>
                   </button>
                 </div>
-                <div className="grid grid-cols-3 gap-1.5">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                   <button
                     type="button"
                     data-testid="toggle-fovPunch"
@@ -501,6 +515,26 @@ export function MapOverlay({ save, onLaunchMode, onUpdateSave, onResetSave, onGa
                     }`}
                   >
                     Bloom: {save.settings.bloomEnabled ? 'On' : 'Off'}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="toggle-shadows"
+                    onClick={() =>
+                      onUpdateSave({
+                        ...save,
+                        settings: {
+                          ...save.settings,
+                          shadowQuality: (save.settings.shadowQuality ?? '2048') === '2048' ? '1024' : '2048',
+                        },
+                      })
+                    }
+                    className={`py-2 px-1.5 text-[10px] font-display uppercase border cursor-pointer ${
+                      (save.settings.shadowQuality ?? '2048') === '2048'
+                        ? 'bg-[#00f0ff] text-[#0c0e12] border-[#00f0ff]'
+                        : 'border-white/15 text-slate-300'
+                    }`}
+                  >
+                    Shadows: {save.settings.shadowQuality ?? '2048'}
                   </button>
                   <button
                     type="button"

@@ -1,0 +1,150 @@
+import {
+  ActiveEventHud,
+  ComboPopup,
+  CopUnit,
+  GameModeId,
+  GamePhase,
+  HudSnapshot,
+  MinimapBlip,
+  PursuitSystemState,
+  PursuitTechSlotState,
+  RacerAiState,
+  SaveDataV1,
+  VehicleState,
+} from '../core/types';
+import { computeEffectiveStats, createDefaultCustomization, getVehicleSpec } from '../core/customize';
+import { BayshoreWorld, getDistrictAt } from '../core/world';
+import { LockdownState } from '../core/modes/lockdown';
+import { StreetRaceState } from '../core/modes/streetRace';
+
+export interface HudBuildInput {
+  phase: GamePhase;
+  mode: GameModeId;
+  save: SaveDataV1;
+  player: VehicleState;
+  pursuit: PursuitSystemState;
+  cops: CopUnit[];
+  world: BayshoreWorld;
+  techSlots: PursuitTechSlotState[];
+  activeEvent: ActiveEventHud | null;
+  popups: ComboPopup[];
+  eventRacers: RacerAiState[];
+  streetRace: StreetRaceState | null;
+  lockdown: LockdownState | null;
+  contextLost: boolean;
+}
+
+export class HudSnapshotBuilder {
+  private readonly blips: MinimapBlip[] = [];
+
+  public build(inp: HudBuildInput): HudSnapshot {
+    const { save, player, pursuit, cops, world, lockdown, streetRace } = inp;
+    const spec = getVehicleSpec(save.selectedVehicleId);
+    const cust = save.customizations[spec.id] ?? createDefaultCustomization(spec);
+    const stats = computeEffectiveStats(spec, cust);
+    const speedMps = Math.abs(player.speed);
+
+    let nearGasStation: string | null = null;
+    let nearSafehouse: string | null = null;
+    this.blips.length = 0;
+    this.blips.push({ x: player.x, z: player.z, heading: player.heading, kind: 'player' });
+
+    for (const act of world.activities) {
+      const d = Math.hypot(act.x - player.x, act.z - player.z);
+      if (act.kind === 'gasStation') {
+        this.blips.push({ x: act.x, z: act.z, kind: 'gas' });
+        if (d < act.radius + 8) nearGasStation = act.label;
+      } else if (act.kind === 'safehouse') {
+        this.blips.push({ x: act.x, z: act.z, kind: 'safehouse' });
+        if (d < act.radius + 10) nearSafehouse = act.label;
+      } else if (act.kind === 'speedTrap') {
+        this.blips.push({ x: act.x, z: act.z, kind: 'speedTrap' });
+      } else if (act.kind === 'driftZone') {
+        this.blips.push({ x: act.x, z: act.z, kind: 'driftZone' });
+      } else if ((act.kind === 'billboard' || act.kind === 'crate') && !act.smashed && d < 260) {
+        this.blips.push({ x: act.x, z: act.z, kind: act.kind });
+      }
+    }
+
+    for (const cop of cops) {
+      this.blips.push({
+        x: cop.vehicle.x,
+        z: cop.vehicle.z,
+        heading: cop.vehicle.heading,
+        kind: 'cop',
+        alert: cop.seesPlayer,
+      });
+    }
+
+    for (const r of inp.eventRacers) {
+      this.blips.push({ x: r.vehicle.x, z: r.vehicle.z, kind: 'rival', color: r.color });
+    }
+
+    if (lockdown) {
+      for (const l of lockdown.lockups) {
+        if (!l.claimed) {
+          this.blips.push({ x: l.x, z: l.z, kind: l.bikeFreeEntry ? 'lockupFree' : 'lockup' });
+        }
+      }
+      this.blips.push({ x: lockdown.extractionTruckPos.x, z: lockdown.extractionTruckPos.z, kind: 'truck' });
+    }
+
+    if (streetRace) {
+      const wp = streetRace.course.waypoints[streetRace.playerWaypoint % streetRace.course.waypoints.length];
+      this.blips.push({ x: wp.x, z: wp.z, kind: 'checkpoint' });
+    }
+
+    return {
+      phase: inp.phase,
+      mode: inp.mode,
+      timeOfDay: lockdown ? 'blackout' : save.settings.timeOfDay,
+      speedKmh: Math.round(speedMps * 3.6),
+      speedMph: Math.round(speedMps * 2.237),
+      rpm: player.rpm,
+      gear: player.gear,
+      hp: Math.round(player.hp),
+      maxHp: Math.round(player.maxHp),
+      nitrous: Math.round(player.nitrous.standard),
+      burstCharge: Math.round(player.nitrous.burstCharge),
+      burstTier: player.nitrous.burstTier,
+      burstActiveTier: player.nitrous.burstActiveTier,
+      drifting: player.drifting,
+      driftAngleDeg: Math.round(player.driftAngleDeg),
+      punctured: player.puncturedTimer > 0,
+      empGlitch: player.empGlitch,
+      esfActive: player.esfActiveTimer > 0,
+      heat: pursuit.heat,
+      pursuitFsm: pursuit.fsm,
+      cooldownProgress: pursuit.cooldownDuration > 0 ? Math.min(1, pursuit.cooldownTimer / pursuit.cooldownDuration) : 0,
+      bustProgress: Math.min(1, pursuit.bustTimer / 4.0),
+      chopperSpot: pursuit.chopperBeamOnPlayer,
+      bankedCash: save.bankedCash,
+      unbankedCash: save.unbankedCash,
+      districtName: getDistrictAt(player.x, player.z).name,
+      playerX: player.x,
+      playerZ: player.z,
+      playerHeading: player.heading,
+      speedUnit: save.settings.speedUnit,
+      cameraMode: save.settings.cameraMode,
+      cloakedTags: save.settings.cloakedTags,
+      transmissionMode: save.settings.transmissionMode ?? 'auto',
+      shakeIntensity: save.settings.shakeIntensity ?? 1.0,
+      fovPunch: save.settings.fovPunch ?? true,
+      colorblindSafe: save.settings.colorblindSafe ?? false,
+      minimalHud: save.settings.minimalHud ?? false,
+      surfaceKind: player.surfaceKind ?? 'tarmac',
+      tech: inp.techSlots.map((s) => ({ ...s })),
+      activeEvent: inp.activeEvent,
+      popups: [...inp.popups],
+      nearGasStation,
+      nearSafehouse,
+      blips: this.blips.slice(),
+      muted: save.settings.muted,
+      contextLost: inp.contextLost,
+      pi: stats.pi,
+      tier: stats.tier,
+      vehicleName: spec.name,
+      isBike: spec.isBike,
+    };
+  }
+}

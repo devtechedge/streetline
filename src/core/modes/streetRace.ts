@@ -66,6 +66,8 @@ export function createStreetRace(
       finished: false,
       finishTime: 0,
       aggression: profile.baseAggression,
+      style: profile.style,
+      upgradeTier: Math.min(4, Math.max(1, Math.floor(i * 0.9) + 1)),
     });
   }
 

@@ -55,6 +55,17 @@ function getSharedTireTread(maxAnisotropy: number): THREE.CanvasTexture {
   if (!cachedTireTreadTex) cachedTireTreadTex = createTireTreadTexture(maxAnisotropy);
   return cachedTireTreadTex;
 }
+
+export function getSharedVehicleTextures(): Set<THREE.Texture> {
+  const set = new Set<THREE.Texture>();
+  if (cachedCarbonTex) set.add(cachedCarbonTex);
+  if (cachedRotorTex) set.add(cachedRotorTex);
+  if (cachedBeamTex) set.add(cachedBeamTex);
+  if (cachedShadowTex) set.add(cachedShadowTex);
+  if (cachedFlakeNormTex) set.add(cachedFlakeNormTex);
+  if (cachedTireTreadTex) set.add(cachedTireTreadTex);
+  return set;
+}
 function getSharedContactShadowTex(): THREE.CanvasTexture {
   if (cachedShadowTex) return cachedShadowTex;
   const c = document.createElement('canvas');

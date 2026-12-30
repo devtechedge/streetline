@@ -14,7 +14,7 @@ import {
 } from './types';
 import { createDefaultCustomization, computeEffectiveStats, getVehicleSpec } from './customize';
 import { createVehicleState, stepVehiclePhysics } from './physics';
-import { BayshoreWorld, resolveBuildingCollision } from './world';
+import { BayshoreWorld, getTrafficSignalState, resolveBuildingCollision } from './world';
 
 export function createEmptyInput(): InputState {
   return {
@@ -97,12 +97,24 @@ export function stepRacerAi(
   isLoop: boolean,
   player: VehicleState,
   world: BayshoreWorld,
-  dt: number
+  dt: number,
+  totalLaps = 1
 ): void {
   if (waypoints.length === 0) return;
 
   const spec = getVehicleSpec(racer.vehicle.specId);
   const cust = createDefaultCustomization(spec);
+  if ((racer.upgradeTier ?? 0) > 0) {
+    const t = Math.min(4, Math.max(0, Math.round(racer.upgradeTier ?? 0)));
+    cust.upgrades.engine = t;
+    cust.upgrades.turbo = Math.max(0, t - 1);
+    cust.upgrades.ecu = t;
+    cust.upgrades.suspension = t;
+    cust.upgrades.brakes = t;
+    cust.upgrades.drivetrain = Math.max(0, t - 1);
+    if (racer.style === 'apexDrifter' || racer.isTandemPace) cust.upgrades.tires = 'driftPro';
+    else if (racer.style === 'cleanLine') cust.upgrades.tires = 'grip';
+  }
   const stats = computeEffectiveStats(spec, cust);
 
   // Smoothly brake to a stop after crossing finish line
@@ -117,8 +129,6 @@ export function stepRacerAi(
   const wp = waypoints[wpIdx];
   const prevIdx = (wpIdx - 1 + waypoints.length) % waypoints.length;
   const prevWp = waypoints[prevIdx];
-  const nextIdx = isLoop ? (wpIdx + 1) % waypoints.length : Math.min(waypoints.length - 1, wpIdx + 1);
-  const nextWp = waypoints[nextIdx];
   const distToWp = Math.hypot(wp.x - racer.vehicle.x, wp.z - racer.vehicle.z);
 
   // Gate-crossing check so fast cars never miss a waypoint or loop back for it
@@ -177,15 +187,40 @@ export function stepRacerAi(
   ];
   const activeDist = Math.hypot(activeWp.x - racer.vehicle.x, activeWp.z - racer.vehicle.z);
 
-  // Stay strictly on the current road centerline! Minimal corner-entry anticipation only when close.
-  const laneSpread = racer.isTandemPace ? 0 : ((parseInt(racer.id.replace(/\D/g, ''), 10) || 0) % 3 - 1) * 3.2;
+  // Style-driven lane spread, apex blend & defensive blocking
+  const style = racer.style ?? 'sprinter';
+  const baseLaneSpread = racer.isTandemPace
+    ? 0
+    : style === 'cleanLine'
+      ? 0
+      : ((parseInt(racer.id.replace(/\D/g, ''), 10) || 0) % 3 - 1) * 3.2;
   const rdx = activeWp.x - racer.vehicle.x;
   const rdz = activeWp.z - racer.vehicle.z;
   const rLen = Math.max(1, Math.hypot(rdx, rdz));
   const perpX = -rdz / rLen;
   const perpZ = rdx / rLen;
 
-  const blend = activeDist < 24 && (isLoop || racer.targetWaypoint < waypoints.length - 1) ? 0.16 : 0.0;
+  // Blocker mirrors player's lateral position when player closes within 18m behind
+  let laneSpread = baseLaneSpread;
+  const toPlayerX = player.x - racer.vehicle.x;
+  const toPlayerZ = player.z - racer.vehicle.z;
+  const distToPlayer = Math.hypot(toPlayerX, toPlayerZ);
+  if (style === 'blocker' && !racer.isTandemPace && distToPlayer > 3 && distToPlayer < 18) {
+    const alongBack = toPlayerX * (-rdx / rLen) + toPlayerZ * (-rdz / rLen);
+    if (alongBack > 1.5) {
+      const playerLat = toPlayerX * perpX + toPlayerZ * perpZ;
+      laneSpread = Math.max(-5.5, Math.min(5.5, playerLat * 0.9));
+    }
+  }
+
+  const blend =
+    activeDist < (style === 'cleanLine' ? 30 : 24) && (isLoop || racer.targetWaypoint < waypoints.length - 1)
+      ? style === 'cleanLine'
+        ? 0.24
+        : style === 'apexDrifter'
+          ? 0.12
+          : 0.16
+      : 0.0;
   const lookX = activeWp.x + (activeNext.x - activeWp.x) * blend + perpX * laneSpread;
   const lookZ = activeWp.z + (activeNext.z - activeWp.z) * blend + perpZ * laneSpread;
   const { steer: baseSteer, angleDiff } = computeSteerToward(racer.vehicle, lookX, lookZ);
@@ -206,15 +241,15 @@ export function stepRacerAi(
   const absAngle = Math.abs(angleDiff);
 
   // Fair competitive speed target with gentle rubberbanding so races feel alive & neck-and-neck
-  const distToPlayer = Math.hypot(player.x - racer.vehicle.x, player.z - racer.vehicle.z);
   const aheadOfPlayer = racer.progress > (player.distanceTraveled * 0.001);
-  let targetSpeed = stats.topSpeedMps * Math.max(0.7, Math.min(0.95, racer.aggression * 0.88));
+  let targetSpeed = stats.topSpeedMps * Math.max(0.7, Math.min(0.96, racer.aggression * 0.89));
+  if (style === 'cleanLine') targetSpeed *= 1.03;
   if (distToPlayer > 160 && !aheadOfPlayer) targetSpeed *= 1.08;
-  if (absAngle > 0.35) targetSpeed = Math.min(targetSpeed, 28 + (1 - Math.min(1, absAngle)) * 18);
+  if (absAngle > 0.35) targetSpeed = Math.min(targetSpeed, (style === 'cleanLine' ? 30 : 28) + (1 - Math.min(1, absAngle)) * 18);
   if (absAngle > 0.85) targetSpeed = Math.min(targetSpeed, 20);
   // Pre-brake when approaching a sharp 90° intersection
   if (upcomingSharpness > 0.65 && activeDist < 78) {
-    const cornerSpeed = upcomingSharpness > 1.2 ? 19 : 25;
+    const cornerSpeed = upcomingSharpness > 1.2 ? 19 : style === 'cleanLine' ? 27 : 25;
     targetSpeed = Math.min(targetSpeed, cornerSpeed + Math.max(0, activeDist - 22) * 0.34);
   }
   if (avoid.danger > 0.65) targetSpeed = Math.min(targetSpeed, 20);
@@ -233,17 +268,28 @@ export function stepRacerAi(
     input.brake = 0;
   }
 
-  // Only drift when intentionally on Tandem Drift Pro pace run
-  input.handbrake = Boolean(racer.isTandemPace) && absAngle > 0.55 && absSpeed > 16 && absSpeed < 36;
-  // Never fire nitrous straight into an upcoming sharp turn!
+  // Tandem pace OR apexDrifter style intentionally slides corners for exit burst
+  const driftBias = Boolean(racer.isTandemPace) || style === 'apexDrifter';
+  input.handbrake =
+    driftBias &&
+    absAngle > (racer.isTandemPace ? 0.55 : 0.46) &&
+    absSpeed > 16 &&
+    absSpeed < 38;
+
+  // Closer style saves nitrous until final 25% of race distance, then unleashes it aggressively!
+  const totalDistWp = Math.max(1, waypoints.length * Math.max(1, totalLaps));
+  const raceFrac = Math.min(1, Math.max(0, racer.progress / totalDistWp));
+  const closerCanBoost = style !== 'closer' || raceFrac >= 0.75;
+  const closerBurst = style === 'closer' && raceFrac >= 0.75 && racer.vehicle.nitrous.standard > 15;
+
   input.nitrous =
+    closerCanBoost &&
     absAngle < 0.16 &&
     (upcomingSharpness < 0.4 || activeDist > 120) &&
     avoid.danger < 0.2 &&
-    racer.vehicle.nitrous.standard > 45 &&
-    distToPlayer > 75;
+    (closerBurst || (racer.vehicle.nitrous.standard > 45 && distToPlayer > 75));
 
-  stepVehiclePhysics(racer.vehicle, spec, stats, input, world, dt, Boolean(racer.isTandemPace), false);
+  stepVehiclePhysics(racer.vehicle, spec, stats, input, world, dt, driftBias, false, 'auto', cust.upgrades.tires);
   racer.progress = racer.lap * waypoints.length + racer.targetWaypoint - activeDist * 0.001;
 }
 
@@ -294,7 +340,8 @@ export function stepTrafficCars(
   world: BayshoreWorld,
   dt: number,
   player?: VehicleState,
-  pursuitActive = false
+  pursuitActive = false,
+  simTime?: number
 ): void {
   for (let i = 0; i < traffic.length; i++) {
     const car = traffic[i];
@@ -311,6 +358,40 @@ export function stepTrafficCars(
     let targetSpd = car.targetSpeed;
     car.isBraking = false;
 
+    const prevProj = (car.x - seg.x1) * nx + (car.z - seg.z1) * nz;
+    const distToEnd = car.direction === 1 ? len - prevProj : prevProj;
+
+    // Synchronized traffic signal obedience near intersection stop lines
+    if (simTime !== undefined && distToEnd < 36 && distToEnd > 10) {
+      const endX = car.direction === 1 ? seg.x2 : seg.x1;
+      const endZ = car.direction === 1 ? seg.z2 : seg.z1;
+      const axis: 'ns' | 'ew' = Math.abs(nx) > Math.abs(nz) ? 'ew' : 'ns';
+      const sig = getTrafficSignalState(simTime, endX, endZ, axis);
+      if (sig === 'red' || (sig === 'amber' && distToEnd > 16)) {
+        targetSpd = distToEnd <= 17 ? 0 : Math.min(targetSpd, Math.max(0, (distToEnd - 15) * 0.65));
+        car.isBraking = true;
+      }
+    }
+
+    // Longitudinal headway braking behind other traffic cars in the same lane/direction
+    for (let j = 0; j < traffic.length; j++) {
+      if (i === j) continue;
+      const other = traffic[j];
+      if (other.segmentIndex !== car.segmentIndex || other.direction !== car.direction) continue;
+      const oProj = (other.x - seg.x1) * nx + (other.z - seg.z1) * nz;
+      const ahead = (oProj - prevProj) * car.direction;
+      const myLane = car.laneOffset ?? car.baseLaneOffset ?? 0;
+      const otherLane = other.laneOffset ?? other.baseLaneOffset ?? 0;
+      if (ahead > 0 && ahead < 18 && Math.abs(otherLane - myLane) < 2.6) {
+        if (ahead < 9.5) {
+          targetSpd = 0;
+        } else {
+          targetSpd = Math.min(targetSpd, other.speed * ((ahead - 8) / 10));
+        }
+        car.isBraking = true;
+      }
+    }
+
     // Panic swerving & defensive braking when a fast player or active pursuit approaches
     if (player) {
       const pdx = car.x - player.x;
@@ -325,7 +406,7 @@ export function stepTrafficCars(
           - (player.z - (seg.z1 + nz * ((player.x - seg.x1) * nx + (player.z - seg.z1) * nz))) * nx;
         const dodgeDir = relLat > baseLane ? -1.8 : 1.8;
         targetLane = Math.max(-8.2, Math.min(8.2, baseLane + dodgeDir));
-        targetSpd = Math.max(8, car.targetSpeed * 0.62);
+        targetSpd = Math.min(targetSpd, Math.max(8, car.targetSpeed * 0.62));
         car.isBraking = true;
       } else if ((car.panicTimer ?? 0) > 0) {
         car.panicTimer = Math.max(0, (car.panicTimer ?? 0) - dt);
@@ -334,20 +415,21 @@ export function stepTrafficCars(
     }
 
     // Smooth speed & lane adjustment
-    car.speed += (targetSpd - car.speed) * Math.min(1, dt * 4.5);
+    const decelRate = car.isBraking ? 7.5 : 4.2;
+    car.speed += (targetSpd - car.speed) * Math.min(1, dt * decelRate);
+    if (car.speed < 0.08 && targetSpd === 0) car.speed = 0;
     car.laneOffset += (targetLane - car.laneOffset) * Math.min(1, dt * 4.2);
 
-    const prevProj = (car.x - seg.x1) * nx + (car.z - seg.z1) * nz;
     const nextProj = prevProj + car.direction * car.speed * dt;
     car.x = seg.x1 + nx * nextProj + nz * car.laneOffset;
     car.z = seg.z1 + nz * nextProj - nx * car.laneOffset;
     car.heading = Math.atan2(-nx * car.direction, -nz * car.direction);
 
     // Signal intent near segment ends
-    const distToEnd = car.direction === 1 ? len - nextProj : nextProj;
-    if (distToEnd < 38) {
+    const remToEnd = car.direction === 1 ? len - nextProj : nextProj;
+    if (remToEnd < 38) {
       car.turnSignal = i % 2 === 0 ? 1 : -1;
-      car.speed = Math.max(10, car.speed - dt * 2.5);
+      if (!car.isBraking) car.speed = Math.max(10, car.speed - dt * 2.5);
     } else if ((car.panicTimer ?? 0) <= 0) {
       car.turnSignal = 0;
     }
@@ -644,14 +726,24 @@ export function stepPursuitSystem(
         }
       }
     } else {
-      // Deterministic sim-time patrol orbit around Bayshore avenues (zero Date.now()!)
+      // Road-constrained Bayshore avenue patrol loop (never cuts through downtown blocks!)
+      const patrolLoop: Vec2[] = [
+        { x: -420, z: -420 },
+        { x: 420, z: -420 },
+        { x: 420, z: 420 },
+        { x: -420, z: 420 },
+      ];
       const copIdx = parseInt(cop.id.replace(/\D/g, ''), 10) || 0;
-      const t = (tSim * 0.14 + copIdx * 1.1) % (Math.PI * 2);
-      const px = Math.cos(t) * 420;
-      const pz = Math.sin(t) * 420;
+      const segProgress = ((tSim * 0.05 + copIdx * 0.9) % patrolLoop.length + patrolLoop.length) % patrolLoop.length;
+      const i0 = Math.floor(segProgress) % patrolLoop.length;
+      const i1 = (i0 + 1) % patrolLoop.length;
+      const frac = segProgress - Math.floor(segProgress);
+      const px = patrolLoop[i0].x + (patrolLoop[i1].x - patrolLoop[i0].x) * frac;
+      const pz = patrolLoop[i0].z + (patrolLoop[i1].z - patrolLoop[i0].z) * frac;
       const { steer } = computeSteerToward(cop.vehicle, px, pz);
-      input.steer = steer;
-      input.throttle = cop.vehicle.speed < 18 ? 0.55 : 0.2;
+      const avoid = probeObstacleAvoidance(cop.vehicle, world, 24);
+      input.steer = Math.max(-1, Math.min(1, steer * (1 - avoid.danger * 0.5) + avoid.steerBias * 0.8));
+      input.throttle = cop.vehicle.speed < 18 ? 0.55 : 0.22;
     }
 
     // Deterministic catch-up reposition when far behind during active pursuit

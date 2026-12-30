@@ -35,7 +35,7 @@ interface HudProps {
   onTouchInput: (patch: Partial<InputState>) => void;
 }
 
-export function Hud({
+export const Hud = React.memo(function Hud({
   hud,
   world,
   onToggleMute,
@@ -425,7 +425,7 @@ export function Hud({
       )}
 
       {/* TOP RIGHT: Compact Icon Utility Controls */}
-      <div className="fixed top-4 right-4 flex items-center gap-1.5 pointer-events-auto">
+      <div className="fixed top-3 sm:top-4 right-2 sm:right-4 flex items-center gap-1 sm:gap-1.5 pointer-events-auto">
         <button
           type="button"
           tabIndex={-1}
@@ -435,7 +435,7 @@ export function Hud({
           }}
           aria-label={minimal ? 'Show Full HUD' : 'Toggle Minimal HUD'}
           title={minimal ? 'Show Full HUD [H]' : 'Minimal / Photo HUD [H]'}
-          className={`w-9 h-9 hud-panel flex items-center justify-center cursor-pointer ${
+          className={`w-7 h-7 sm:w-9 sm:h-9 hud-panel flex items-center justify-center cursor-pointer ${
             minimal ? 'text-[#f5d000]' : 'text-white hover:text-[#f5d000]'
           }`}
         >
@@ -450,9 +450,9 @@ export function Hud({
           }}
           aria-label="Toggle Cloaked Effects"
           title="Toggle Street Art Tags"
-          className="w-9 h-9 hud-panel flex items-center justify-center text-white hover:text-[#f5d000] cursor-pointer"
+          className="w-7 h-7 sm:w-9 sm:h-9 hud-panel flex items-center justify-center text-white hover:text-[#f5d000] cursor-pointer"
         >
-          {hud.cloakedTags ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+          {hud.cloakedTags ? <EyeOff className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> : <Eye className="w-3.5 h-3.5 sm:w-4 sm:h-4" />}
         </button>
         <button
           type="button"
@@ -463,9 +463,9 @@ export function Hud({
           }}
           aria-label="Switch Camera"
           title="Camera [C]"
-          className="w-9 h-9 hud-panel flex items-center justify-center text-white hover:text-[#00f0ff] cursor-pointer"
+          className="w-7 h-7 sm:w-9 sm:h-9 hud-panel flex items-center justify-center text-white hover:text-[#00f0ff] cursor-pointer"
         >
-          <Camera className="w-4 h-4" />
+          <Camera className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
         </button>
         <button
           type="button"
@@ -476,9 +476,9 @@ export function Hud({
           }}
           aria-label="Reset Vehicle"
           title="Reset [R]"
-          className="w-9 h-9 hud-panel flex items-center justify-center text-white hover:text-[#f5d000] cursor-pointer"
+          className="w-7 h-7 sm:w-9 sm:h-9 hud-panel flex items-center justify-center text-white hover:text-[#f5d000] cursor-pointer"
         >
-          <RotateCcw className="w-4 h-4" />
+          <RotateCcw className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
         </button>
         <button
           type="button"
@@ -489,9 +489,9 @@ export function Hud({
           }}
           aria-label={hud.muted ? 'Unmute Audio' : 'Mute Audio'}
           title="Mute"
-          className="w-9 h-9 hud-panel flex items-center justify-center text-white hover:text-[#f5d000] cursor-pointer"
+          className="w-7 h-7 sm:w-9 sm:h-9 hud-panel flex items-center justify-center text-white hover:text-[#f5d000] cursor-pointer"
         >
-          {hud.muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+          {hud.muted ? <VolumeX className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> : <Volume2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />}
         </button>
         <button
           type="button"
@@ -502,9 +502,9 @@ export function Hud({
           }}
           aria-label="Open City Map"
           title="Map [M]"
-          className="w-9 h-9 hud-panel flex items-center justify-center text-[#00f0ff] hover:text-white cursor-pointer"
+          className="w-7 h-7 sm:w-9 sm:h-9 hud-panel flex items-center justify-center text-[#00f0ff] hover:text-white cursor-pointer"
         >
-          <MapIcon className="w-4 h-4" />
+          <MapIcon className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
         </button>
         <button
           type="button"
@@ -515,9 +515,9 @@ export function Hud({
           }}
           aria-label="Pause Game"
           title="Pause [Esc]"
-          className="w-9 h-9 hud-panel flex items-center justify-center text-[#f5d000] hover:text-white cursor-pointer"
+          className="w-7 h-7 sm:w-9 sm:h-9 hud-panel flex items-center justify-center text-[#f5d000] hover:text-white cursor-pointer"
         >
-          <Pause className="w-4 h-4" />
+          <Pause className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
         </button>
       </div>
 
@@ -559,7 +559,7 @@ export function Hud({
             ref={mapCanvasRef}
             width={156}
             height={118}
-            className="block rounded-sm"
+            className="block rounded-sm w-[128px] h-[97px] sm:w-[156px] sm:h-[118px]"
             aria-label="Bayshore Tactical Minimap"
           />
           <div className="flex flex-col gap-1 pointer-events-auto">
@@ -614,7 +614,7 @@ export function Hud({
             })}
           </div>
         </div>
-        <div className="w-[156px]">
+        <div className="w-[128px] sm:w-[156px]">
           <div className="flex justify-between text-[10px] font-telemetry hud-text-stroke mb-0.5">
             <span style={hud.punctured ? { color: dangerHex, fontWeight: 700 } : undefined} className={hud.punctured ? '' : 'text-slate-300'}>
               {hud.punctured ? 'TIRES FLAT' : hud.esfActive ? 'ESF ACTIVE' : 'CHASSIS'}
@@ -669,7 +669,7 @@ export function Hud({
         {!minimal && (
           <>
             {/* Tachometer Bar */}
-            <div className="w-48 h-2 bg-black/75 border border-white/15 overflow-hidden skew-accent">
+            <div className="w-32 sm:w-48 h-2 bg-black/75 border border-white/15 overflow-hidden skew-accent">
               <div
                 className="h-full"
                 style={{ width: `${Math.min(100, hud.rpm * 100)}%`, backgroundColor: hud.rpm > 0.88 ? dangerHex : '#ffffff' }}
@@ -677,7 +677,7 @@ export function Hud({
             </div>
 
             {/* 3-Tier Burst Nitrous [E] */}
-            <div className="w-48 flex flex-col gap-0.5">
+            <div className="w-32 sm:w-48 flex flex-col gap-0.5">
               <div className="flex justify-between text-[10px] font-telemetry hud-text-stroke">
                 <span style={{ color: accentHex }}>BURST [E]</span>
                 <span
@@ -709,7 +709,7 @@ export function Hud({
             </div>
 
             {/* Standard Nitrous [Shift] */}
-            <div className="w-48">
+            <div className="w-32 sm:w-48">
               <div className="flex justify-between text-[10px] font-telemetry hud-text-stroke mb-0.5">
                 <span style={{ color: coolHex }}>NITROUS [SHIFT]</span>
                 <span className="text-slate-300">{hud.nitrous}%</span>
@@ -722,8 +722,8 @@ export function Hud({
         )}
       </div>
 
-      {/* Responsive On-Screen Touch Controls (visible on small touch screens) */}
-      <div className="fixed bottom-32 left-4 right-4 flex justify-between pointer-events-none sm:hidden">
+      {/* Responsive On-Screen Touch Controls (placed cleanly above bottom HUD dock on small screens) */}
+      <div className="fixed bottom-44 left-3 right-3 flex justify-between pointer-events-none sm:hidden">
         <div className="flex gap-2 pointer-events-auto">
           <button
             type="button"
@@ -777,4 +777,4 @@ export function Hud({
       </div>
     </div>
   );
-}
+});

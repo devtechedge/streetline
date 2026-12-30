@@ -23,6 +23,107 @@ export interface SurfaceProfile {
   label: string;
 }
 
+export const SPATIAL_CELL_SIZE = 80;
+export const TRAFFIC_SIGNAL_CYCLE_SEC = 18;
+export type TrafficSignalPhase = 'green' | 'amber' | 'red';
+
+export interface SpatialHashIndex {
+  cellSize: number;
+  buildings: Map<number, BuildingBox[]>;
+  ramps: Map<number, RampDef[]>;
+  elevatedRoads: Map<number, RoadSegment[]>;
+}
+
+function packCellKey(cx: number, cz: number): number {
+  return (cx + 256) * 512 + (cz + 256);
+}
+
+function insertAabb<T>(
+  map: Map<number, T[]>,
+  minX: number,
+  maxX: number,
+  minZ: number,
+  maxZ: number,
+  item: T
+): void {
+  const x0 = Math.floor(minX / SPATIAL_CELL_SIZE);
+  const x1 = Math.floor(maxX / SPATIAL_CELL_SIZE);
+  const z0 = Math.floor(minZ / SPATIAL_CELL_SIZE);
+  const z1 = Math.floor(maxZ / SPATIAL_CELL_SIZE);
+  for (let cx = x0; cx <= x1; cx++) {
+    for (let cz = z0; cz <= z1; cz++) {
+      const key = packCellKey(cx, cz);
+      let bucket = map.get(key);
+      if (!bucket) {
+        bucket = [];
+        map.set(key, bucket);
+      }
+      bucket.push(item);
+    }
+  }
+}
+
+export function buildSpatialHashIndex(
+  buildings: BuildingBox[],
+  ramps: RampDef[],
+  roads: RoadSegment[]
+): SpatialHashIndex {
+  const bMap = new Map<number, BuildingBox[]>();
+  for (const b of buildings) {
+    insertAabb(bMap, b.x - b.w * 0.5, b.x + b.w * 0.5, b.z - b.d * 0.5, b.z + b.d * 0.5, b);
+  }
+  const rMap = new Map<number, RampDef[]>();
+  for (const r of ramps) {
+    const ext = Math.max(r.width, r.length) * 0.6 + 2;
+    insertAabb(rMap, r.x - ext, r.x + ext, r.z - ext, r.z + ext, r);
+  }
+  const erMap = new Map<number, RoadSegment[]>();
+  for (const seg of roads) {
+    if (seg.y1 === 0 && seg.y2 === 0) continue;
+    const pad = seg.width * 0.6;
+    insertAabb(
+      erMap,
+      Math.min(seg.x1, seg.x2) - pad,
+      Math.max(seg.x1, seg.x2) + pad,
+      Math.min(seg.z1, seg.z2) - pad,
+      Math.max(seg.z1, seg.z2) + pad,
+      seg
+    );
+  }
+  return {
+    cellSize: SPATIAL_CELL_SIZE,
+    buildings: bMap,
+    ramps: rMap,
+    elevatedRoads: erMap,
+  };
+}
+
+/**
+ * Deterministic 60Hz-friendly traffic signal state for an intersection axis.
+ * Guarantees NS and EW never show green simultaneously (includes all-red buffer).
+ */
+export function getTrafficSignalState(
+  simTime: number,
+  intersectionX: number,
+  intersectionZ: number,
+  axis: 'ns' | 'ew'
+): TrafficSignalPhase {
+  const ix = Math.round(intersectionX / 140);
+  const iz = Math.round(intersectionZ / 140);
+  const phaseOffset = (((ix * 3 + iz * 5) % 4) + 4) % 4;
+  const t = (((simTime + phaseOffset * 2.5) % TRAFFIC_SIGNAL_CYCLE_SEC) + TRAFFIC_SIGNAL_CYCLE_SEC) % TRAFFIC_SIGNAL_CYCLE_SEC;
+  // 0..6.5 NS green, 6.5..8.2 NS amber, 8.2..9.0 all red,
+  // 9.0..15.5 EW green, 15.5..17.2 EW amber, 17.2..18.0 all red.
+  if (axis === 'ns') {
+    if (t < 6.5) return 'green';
+    if (t < 8.2) return 'amber';
+    return 'red';
+  }
+  if (t >= 9.0 && t < 15.5) return 'green';
+  if (t >= 15.5 && t < 17.2) return 'amber';
+  return 'red';
+}
+
 export interface BayshoreWorld {
   districts: DistrictDef[];
   roads: RoadSegment[];
@@ -33,6 +134,7 @@ export interface BayshoreWorld {
   coverZones: CoverZone[];
   courses: Record<string, TrackCourse>;
   extractionRoute: Vec2[];
+  spatialIndex?: SpatialHashIndex;
 }
 
 export const DISTRICTS: DistrictDef[] = [
@@ -681,6 +783,8 @@ export function createBayshoreWorld(): BayshoreWorld {
     { x: -420, z: 0 },
   ];
 
+  const spatialIndex = buildSpatialHashIndex(buildings, ramps, roads);
+
   return {
     districts: DISTRICTS,
     roads,
@@ -691,6 +795,7 @@ export function createBayshoreWorld(): BayshoreWorld {
     coverZones,
     courses,
     extractionRoute,
+    spatialIndex,
   };
 }
 
@@ -698,8 +803,15 @@ export function queryGroundHeight(world: BayshoreWorld, x: number, z: number): {
   let maxY = 0;
   let onRamp: RampDef | null = null;
 
+  const idx = world.spatialIndex;
+  const cx = Math.floor(x / (idx?.cellSize ?? SPATIAL_CELL_SIZE));
+  const cz = Math.floor(z / (idx?.cellSize ?? SPATIAL_CELL_SIZE));
+  const key = packCellKey(cx, cz);
+
   // Check ramps first (exact rotated box ramp surface)
-  for (const r of world.ramps) {
+  const rampCandidates = idx ? (idx.ramps.get(key) ?? []) : world.ramps;
+  for (let i = 0; i < rampCandidates.length; i++) {
+    const r = rampCandidates[i];
     const fx = -Math.sin(r.heading);
     const fz = -Math.cos(r.heading);
     const rx = Math.cos(r.heading);
@@ -719,7 +831,9 @@ export function queryGroundHeight(world: BayshoreWorld, x: number, z: number): {
   }
 
   // Gentle elevation check along highway/hillside road segments
-  for (const seg of world.roads) {
+  const roadCandidates = idx ? (idx.elevatedRoads.get(key) ?? []) : world.roads;
+  for (let i = 0; i < roadCandidates.length; i++) {
+    const seg = roadCandidates[i];
     if (seg.y1 === 0 && seg.y2 === 0) continue;
     const dx = seg.x2 - seg.x1;
     const dz = seg.z2 - seg.z1;
@@ -810,7 +924,7 @@ export function resolveBuildingCollision(
     if (p > maxPen) { maxPen = p; bestNx = 0; bestNz = 1; }
   }
 
-  for (const b of world.buildings) {
+  const checkBuilding = (b: BuildingBox) => {
     const minX = b.x - b.w * 0.5;
     const maxX = b.x + b.w * 0.5;
     const minZ = b.z - b.d * 0.5;
@@ -847,6 +961,28 @@ export function resolveBuildingCollision(
           else { bestNx = 0; bestNz = 1; }
         }
       }
+    }
+  };
+
+  const idx = world.spatialIndex;
+  if (idx) {
+    const cs = idx.cellSize;
+    const x0 = Math.floor((x - radius) / cs);
+    const x1 = Math.floor((x + radius) / cs);
+    const z0 = Math.floor((z - radius) / cs);
+    const z1 = Math.floor((z + radius) / cs);
+    for (let cx = x0; cx <= x1; cx++) {
+      for (let cz = z0; cz <= z1; cz++) {
+        const bucket = idx.buildings.get(packCellKey(cx, cz));
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i++) {
+          checkBuilding(bucket[i]);
+        }
+      }
+    }
+  } else {
+    for (let i = 0; i < world.buildings.length; i++) {
+      checkBuilding(world.buildings[i]);
     }
   }
 

@@ -102,6 +102,7 @@ const saveSchema = z.object({
     fovPunch: z.boolean().optional(),
     colorblindSafe: z.boolean().optional(),
     bloomEnabled: z.boolean().optional(),
+    shadowQuality: z.enum(['1024', '2048']).optional(),
     minimalHud: z.boolean().optional(),
   }),
 });

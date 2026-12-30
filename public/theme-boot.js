@@ -8,7 +8,7 @@
     root.classList.toggle('light', theme === 'light');
     var meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content', theme === 'light' ? '#dce3ec' : '#0c0e12');
-  } catch (e) {
+  } catch {
     document.documentElement.dataset.theme = 'dark';
   }
 })();

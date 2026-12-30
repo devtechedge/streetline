@@ -64,6 +64,9 @@ export function createVehicleState(
     hitCooldown: 0,
     lastImpactForce: 0,
     wheelSpin: 0,
+    frontWheelSpin: 0,
+    rearWheelSpin: 0,
+    lastImpactTorque: 0,
     lastSafeX: x,
     lastSafeY: y,
     lastSafeZ: z,
@@ -175,6 +178,7 @@ export function stepVehiclePhysics(
   if ((v.revLimiterCut ?? 0) > 0) v.revLimiterCut = Math.max(0, (v.revLimiterCut ?? 0) - safeDt);
   if ((v.shiftClunkTimer ?? 0) > 0) v.shiftClunkTimer = Math.max(0, (v.shiftClunkTimer ?? 0) - safeDt);
   v.lastImpactForce = 0;
+  v.lastImpactTorque = 0;
 
   // Resolve active surface profile from Bayshore's 5 districts
   const surface = getSurfaceProfileAt(v.x, v.z);
@@ -553,10 +557,22 @@ export function stepVehiclePhysics(
   v.oncoming = isPointOnOncomingLane(world, v.x, v.z, v.heading);
   v.underCover = isPointUnderCover(world, v.x, v.z, v.y);
 
-  // Suspension pitch/roll from real longitudinal/lateral load transfer & anti-flip bike lean
+  // Suspension pitch/roll from real longitudinal/lateral load transfer, bike wheelie/stoppie & anti-flip lean
+  const bikeWheeliePitch =
+    spec.isBike && !v.airborne
+      ? (input.throttle > 0.72 && (v.nitrous.burstActiveTimer > 0 || (absSpeed < 24 && v.gear <= 2))
+          ? clamp(0.16 + (v.nitrous.burstActiveTimer > 0 ? 0.14 : 0), 0, 0.3)
+          : input.brake > 0.65 && forwardSpeed > 14
+            ? -clamp(input.brake * 0.22, 0, 0.22)
+            : 0)
+      : 0;
   const targetPitch = v.airborne
     ? clamp(v.vy * 0.032, -0.35, 0.35)
-    : clamp(-accelForce * 0.0024 + (v.loadTransferLong ?? 0) * 0.025, -0.095, 0.095);
+    : clamp(
+        -accelForce * 0.0024 + (v.loadTransferLong ?? 0) * 0.025 + bikeWheeliePitch,
+        spec.isBike ? -0.28 : -0.095,
+        spec.isBike ? 0.34 : 0.095
+      );
   const targetRoll = spec.isBike
     ? clamp(v.angularVel * clamp(absSpeed / 14, 0, 1) * 0.46, -0.68, 0.68)
     : clamp((v.loadTransferLat ?? 0) * 0.085 + v.lateralSpeed * 0.007, -0.145, 0.145);
@@ -566,8 +582,17 @@ export function stepVehiclePhysics(
   v.pitch = clamp(v.pitch, -0.45, 0.45);
   v.roll = clamp(v.roll, -0.78, 0.78);
 
-  // Wheel rotation
-  v.wheelSpin += (v.speed / Math.max(0.25, spec.wheelRadius)) * safeDt;
+  // Split front/rear wheel rotation (burnouts, launch spin, handbrake rear lockup)
+  const baseWheelRate = (v.speed / Math.max(0.25, spec.wheelRadius)) * safeDt;
+  const rearBurnoutBoost =
+    !v.airborne && spec.drivetrain !== 'FWD' && input.throttle > 0.5 && (absSpeed < 16 || v.nitrous.burstActiveTimer > 0)
+      ? (1 + (v.drifting ? 0.55 : 0.85) * input.throttle)
+      : 1.0;
+  const frontSlipFactor = !v.airborne && input.brake > 0.7 && absSpeed > 12 ? 0.35 : 1.0;
+  const rearLockFactor = !v.airborne && input.handbrake && absSpeed > 4 ? 0.0 : rearBurnoutBoost;
+  v.wheelSpin += baseWheelRate;
+  v.frontWheelSpin = (v.frontWheelSpin ?? v.wheelSpin - baseWheelRate) + baseWheelRate * frontSlipFactor;
+  v.rearWheelSpin = (v.rearWheelSpin ?? v.wheelSpin - baseWheelRate) + baseWheelRate * rearLockFactor;
 
   return {
     triggeredBurstTier: nitrousRes.triggeredBurstTier,
@@ -621,6 +646,8 @@ export function resolveVehicleToVehicleCollision(
   let maxPen = 0;
   let nx = 0;
   let nz = 0;
+  let contactX = (a.x + b.x) * 0.5;
+  let contactZ = (a.z + b.z) * 0.5;
   const minDist = radA + radB;
 
   for (const [ax, az] of aPts) {
@@ -634,6 +661,8 @@ export function resolveVehicleToVehicleCollision(
           maxPen = pen;
           nx = dx / dist;
           nz = dz / dist;
+          contactX = ax + nx * radA;
+          contactZ = az + nz * radA;
         }
       }
     }
@@ -665,10 +694,35 @@ export function resolveVehicleToVehicleCollision(
   const aMult = aShield ? 0.25 : bShield ? 1.85 : 1.0;
   const bMult = bShield ? 0.25 : aShield ? 1.85 : 1.0;
 
-  a.vx -= nx * j * shareA * aMult;
-  a.vz -= nz * j * shareA * aMult;
-  b.vx += nx * j * shareB * bMult;
-  b.vz += nz * j * shareB * bMult;
+  const jAx = -nx * j * shareA * aMult;
+  const jAz = -nz * j * shareA * aMult;
+  const jBx = nx * j * shareB * bMult;
+  const jBz = nz * j * shareB * bMult;
+
+  a.vx += jAx;
+  a.vz += jAz;
+  b.vx += jBx;
+  b.vz += jBz;
+
+  // Rotational yaw torque (r x J) so corner clips & PIT maneuvers swing rear ends dramatically!
+  // Coordinate frame: heading=0 faces -Z, +heading turns CCW (left) from above, so 2D yaw torque = (rz * Jx - rx * Jz)
+  const rAx = contactX - a.x;
+  const rAz = contactZ - a.z;
+  const rBx = contactX - b.x;
+  const rBz = contactZ - b.z;
+  const lenA = specA?.length ?? 4.4;
+  const widA = specA?.width ?? 1.9;
+  const lenB = specB?.length ?? 4.4;
+  const widB = specB?.width ?? 1.9;
+  const normInertiaA = Math.max(2.2, (lenA * lenA + widA * widA) / 12);
+  const normInertiaB = Math.max(2.2, (lenB * lenB + widB * widB) / 12);
+
+  const torqueA = (rAz * jAx - rAx * jAz) * 0.42;
+  const torqueB = (rBz * jBx - rBx * jBz) * 0.42;
+  a.angularVel = clamp(a.angularVel + torqueA / normInertiaA, -5.2, 5.2);
+  b.angularVel = clamp(b.angularVel + torqueB / normInertiaB, -5.2, 5.2);
+  a.lastImpactTorque = Math.abs(torqueA);
+  b.lastImpactTorque = Math.abs(torqueB);
 
   if (impact > 9) {
     // Bikes take sharper wipeout knockback from heavy units

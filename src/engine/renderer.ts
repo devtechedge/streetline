@@ -188,8 +188,16 @@ export class StreetlineRenderer {
   private readonly districtTintTarget = new THREE.Color('#fff9f0');
   private districtExposureTarget = 0.0;
   private bloomEnabled = true;
+  private shadowQuality: '1024' | '2048' = '2048';
   private shakeIntensity = 1.0;
   private fovPunchEnabled = true;
+  private postSpeedTarget = 0;
+  private postBurstTarget = 0;
+  private postDangerTarget = 0;
+  private readonly _lightForward = new THREE.Vector3();
+  private readonly _lightRight = new THREE.Vector3();
+  private readonly _lightUp = new THREE.Vector3();
+  private readonly _worldUp = new THREE.Vector3(0, 1, 0);
 
   // Smooth adaptive DPR scaler (disabled on software WebGL)
   private currentQuality: GraphicsQuality = 'high';
@@ -400,7 +408,7 @@ export class StreetlineRenderer {
       this.composer = new EffectComposer(this.renderer);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
       this.bloomPass = new UnrealBloomPass(
-        new THREE.Vector2(Math.max(1, w), Math.max(1, h)),
+        new THREE.Vector2(Math.max(1, Math.ceil(w * 0.5)), Math.max(1, Math.ceil(h * 0.5))),
         0.38,
         0.48,
         0.84
@@ -412,6 +420,9 @@ export class StreetlineRenderer {
           tDiffuse: { value: null },
           uDistrictTint: { value: new THREE.Color('#fff9f0') },
           uExposureBias: { value: 0.0 },
+          uSpeedFactor: { value: 0.0 },
+          uBurstAberration: { value: 0.0 },
+          uDangerTension: { value: 0.0 },
         },
         vertexShader: `
           varying vec2 vUv;
@@ -424,10 +435,35 @@ export class StreetlineRenderer {
           uniform sampler2D tDiffuse;
           uniform vec3 uDistrictTint;
           uniform float uExposureBias;
+          uniform float uSpeedFactor;
+          uniform float uBurstAberration;
+          uniform float uDangerTension;
           varying vec2 vUv;
           void main() {
-            vec4 tex = texture2D(tDiffuse, vUv);
-            vec3 col = tex.rgb * (1.0 + uExposureBias);
+            vec2 dir = vUv - 0.5;
+            float dist = length(dir);
+            float ca = (uBurstAberration * 0.0065 + uSpeedFactor * 0.0018) * dist;
+
+            vec3 col;
+            if (ca > 0.00025) {
+              vec2 rUv = vUv - dir * ca;
+              vec2 bUv = vUv + dir * ca;
+              col.r = texture2D(tDiffuse, rUv).r;
+              col.g = texture2D(tDiffuse, vUv).g;
+              col.b = texture2D(tDiffuse, bUv).b;
+            } else {
+              col = texture2D(tDiffuse, vUv).rgb;
+            }
+
+            // Subtle velocity radial edge streak blur at high speeds
+            if (uSpeedFactor > 0.35 && dist > 0.24) {
+              float blurAmt = (uSpeedFactor - 0.35) * 0.0055 * (dist - 0.24);
+              vec3 rad = texture2D(tDiffuse, vUv - dir * blurAmt).rgb * 0.5
+                       + texture2D(tDiffuse, vUv - dir * blurAmt * 2.0).rgb * 0.5;
+              col = mix(col, rad, 0.36);
+            }
+
+            col *= (1.0 + uExposureBias);
             // Subtle cinematic contrast S-curve + cool shadow / warm highlight split tone + district LUT shift
             float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
             vec3 shadowTint = vec3(0.95, 0.97, 1.06);
@@ -435,10 +471,14 @@ export class StreetlineRenderer {
             col *= mix(shadowTint, highlightTint, smoothstep(0.08, 0.72, luma));
             col *= mix(vec3(1.0), uDistrictTint, 0.42);
             col = mix(col, col * col * (3.0 - 2.0 * col), 0.14);
-            // Very gentle optical edge vignette grounding focus on the road & hero car
-            vec2 d = (vUv - 0.5) * vec2(1.15, 1.0);
-            float vig = 1.0 - smoothstep(0.45, 0.96, length(d)) * 0.28;
-            gl_FragColor = vec4(col * vig, tex.a);
+
+            // Dynamic vignette grounding focus & subtly pulsing tension when pursued / low HP
+            vec2 d = dir * vec2(1.15, 1.0);
+            float vigMask = smoothstep(0.42, 0.96, length(d));
+            float vig = 1.0 - vigMask * (0.28 + uDangerTension * 0.2);
+            vec3 tensionTint = vec3(1.0, 0.22, 0.32);
+            col = mix(col * vig, col * vig + tensionTint * (vigMask * uDangerTension * 0.14), uDangerTension);
+            gl_FragColor = vec4(col, 1.0);
           }
         `,
       };
@@ -486,6 +526,23 @@ export class StreetlineRenderer {
     if (this.bloomPass) {
       this.bloomPass.enabled = enabled;
     }
+  }
+
+  public setShadowQuality(quality: '1024' | '2048'): void {
+    if (this.shadowQuality === quality) return;
+    this.shadowQuality = quality;
+    const size = quality === '1024' ? 1024 : 2048;
+    if (this.keyLight.shadow.mapSize.x !== size) {
+      this.keyLight.shadow.mapSize.set(size, size);
+      this.keyLight.shadow.map?.dispose();
+      this.keyLight.shadow.map = null;
+    }
+  }
+
+  public setPostFxContext(speedMps: number, burstActive: boolean, dangerTension: number): void {
+    this.postSpeedTarget = Math.max(0, Math.min(1, (Math.abs(speedMps) - 24) / 68));
+    this.postBurstTarget = burstActive ? 1.0 : 0.0;
+    this.postDangerTarget = Math.max(0, Math.min(1, dangerTension));
   }
 
   public setShakeIntensity(intensity: number): void {
@@ -558,7 +615,7 @@ export class StreetlineRenderer {
       this.composer.setSize(w, h);
     }
     if (this.bloomPass) {
-      this.bloomPass.resolution.set(w, h);
+      this.bloomPass.resolution.set(Math.max(1, Math.ceil(w * 0.5)), Math.max(1, Math.ceil(h * 0.5)));
     }
   }
 
@@ -637,7 +694,7 @@ export class StreetlineRenderer {
     this.skyMat.uniforms.uTime.value = this.elapsedTime;
     this.skyMesh.position.set(px, 0, pz);
 
-    // Smooth per-district color grading shift
+    // Smooth per-district color grading & velocity/burst/danger shader uniforms
     if (this.gradingPass) {
       const tintU = this.gradingPass.uniforms.uDistrictTint.value as THREE.Color;
       tintU.lerp(this.districtTintTarget, 1 - Math.exp(-2.4 * dt));
@@ -648,12 +705,44 @@ export class StreetlineRenderer {
         2.4,
         dt
       );
+      this.gradingPass.uniforms.uSpeedFactor.value = THREE.MathUtils.damp(
+        this.gradingPass.uniforms.uSpeedFactor.value as number,
+        this.postSpeedTarget,
+        5.0,
+        dt
+      );
+      this.gradingPass.uniforms.uBurstAberration.value = THREE.MathUtils.damp(
+        this.gradingPass.uniforms.uBurstAberration.value as number,
+        this.postBurstTarget,
+        8.0,
+        dt
+      );
+      this.gradingPass.uniforms.uDangerTension.value = THREE.MathUtils.damp(
+        this.gradingPass.uniforms.uDangerTension.value as number,
+        this.postDangerTarget,
+        4.0,
+        dt
+      );
     }
 
-    // Keep shadow frustum centered near the player for razor-sharp shadows everywhere in Bayshore
+    // Texel-snapped shadow frustum centered near player to eliminate shadow swimming while driving
     const p = getSkyPalette(this.currentTimeOfDay);
-    this.keyLight.position.set(px + p.keyPos.x, p.keyPos.y, pz + p.keyPos.z);
-    this.keyLight.target.position.set(px, py, pz);
+    const mapSize = this.shadowQuality === '1024' ? 1024 : 2048;
+    const texelWorld = 220 / mapSize;
+    this._lightForward.copy(p.keyPos).normalize();
+    this._lightRight.crossVectors(this._worldUp, this._lightForward).normalize();
+    this._lightUp.crossVectors(this._lightForward, this._lightRight).normalize();
+
+    const snapX = Math.floor((px * this._lightRight.x + py * this._lightRight.y + pz * this._lightRight.z) / texelWorld) * texelWorld;
+    const snapY = Math.floor((px * this._lightUp.x + py * this._lightUp.y + pz * this._lightUp.z) / texelWorld) * texelWorld;
+    const projF = px * this._lightForward.x + py * this._lightForward.y + pz * this._lightForward.z;
+
+    const tx = this._lightRight.x * snapX + this._lightUp.x * snapY + this._lightForward.x * projF;
+    const ty = this._lightRight.y * snapX + this._lightUp.y * snapY + this._lightForward.y * projF;
+    const tz = this._lightRight.z * snapX + this._lightUp.z * snapY + this._lightForward.z * projF;
+
+    this.keyLight.target.position.set(tx, ty, tz);
+    this.keyLight.position.set(tx + p.keyPos.x, ty + p.keyPos.y, tz + p.keyPos.z);
 
     if (isTitle) {
       // Heroic low three-quarter view placing the sculpted crimson coupe cleanly to the RIGHT of the title buttons

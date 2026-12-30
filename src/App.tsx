@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { GameModeId, GamePhase, HotPursuitRole, HudSnapshot, ModeResultSummary, SaveDataV1 } from './core/types';
 import { decodeBuildCode } from './core/customize';
 import { BayshoreWorld } from './core/world';
@@ -9,9 +9,10 @@ import { loadSaveData, persistSaveData, resetSaveData } from './storage';
 import { ErrorBoundary } from './ui/ErrorBoundary';
 import { TitleScreen } from './ui/TitleScreen';
 import { Hud } from './ui/Hud';
-import { Garage } from './ui/Garage';
-import { MapOverlay } from './ui/MapOverlay';
 import { PauseModal, ResultModal } from './ui/PauseModal';
+
+const Garage = lazy(() => import('./ui/Garage').then((m) => ({ default: m.Garage })));
+const MapOverlay = lazy(() => import('./ui/MapOverlay').then((m) => ({ default: m.MapOverlay })));
 
 function StreetlineShell() {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -288,34 +289,38 @@ function StreetlineShell() {
 
       {/* Garage Studio Turntable */}
       {phase === 'garage' && (
-        <Garage
-          save={save}
-          onUpdateSave={applySave}
-          onPreviewRev={(ex) => engineRef.current?.audio.previewRev(ex)}
-          onClose={() => {
-            engineRef.current?.setPhase('playing');
-            setPhase('playing');
-          }}
-        />
+        <Suspense fallback={null}>
+          <Garage
+            save={save}
+            onUpdateSave={applySave}
+            onPreviewRev={(ex) => engineRef.current?.audio.previewRev(ex)}
+            onClose={() => {
+              engineRef.current?.setPhase('playing');
+              setPhase('playing');
+            }}
+          />
+        </Suspense>
       )}
 
       {/* Full-City Map & All 7 Modes Overlay */}
       {phase === 'map' && (
-        <MapOverlay
-          save={save}
-          onLaunchMode={handleLaunchMode}
-          onUpdateSave={(next) => applySave(next, false)}
-          onResetSave={() => {
-            const fresh = resetSaveData();
-            applySave(fresh, true);
-          }}
-          onGamepadBindingsChange={(bindings) => engineRef.current?.setGamepadBindings(bindings)}
-          onClose={() => {
-            const next: GamePhase = hud?.mode === 'freeRoam' ? 'playing' : 'playing';
-            engineRef.current?.setPhase(next);
-            setPhase(next);
-          }}
-        />
+        <Suspense fallback={null}>
+          <MapOverlay
+            save={save}
+            onLaunchMode={handleLaunchMode}
+            onUpdateSave={(next) => applySave(next, false)}
+            onResetSave={() => {
+              const fresh = resetSaveData();
+              applySave(fresh, true);
+            }}
+            onGamepadBindingsChange={(bindings) => engineRef.current?.setGamepadBindings(bindings)}
+            onClose={() => {
+              const next: GamePhase = hud?.mode === 'freeRoam' ? 'playing' : 'playing';
+              engineRef.current?.setPhase(next);
+              setPhase(next);
+            }}
+          />
+        </Suspense>
       )}
 
       {/* Pause Modal */}

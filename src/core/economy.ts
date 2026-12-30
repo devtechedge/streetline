@@ -1,8 +1,38 @@
 import { VEHICLE_CATALOG, createDefaultCustomization, getVehicleSpec } from './customize';
 import { RIVAL_PROFILES } from './rivals';
-import { ContractDef, RadioStationId, RivalStatRecord, SaveDataV1 } from './types';
+import { ContractDef, RadioStationId, RivalStatRecord, SaveDataV1, WeatherPreset } from './types';
 
 export const SAVE_VERSION = 1;
+export const COP_XP_PER_RANK = 400;
+
+export function getCopRankFromXp(xp = 0): number {
+  return Math.max(1, Math.floor(Math.max(0, xp) / COP_XP_PER_RANK) + 1);
+}
+
+export function addCopRankXp(save: SaveDataV1, amount: number): number {
+  save.copRankXp = Math.max(0, (save.copRankXp ?? 0) + Math.round(Math.max(0, amount)));
+  return getCopRankFromXp(save.copRankXp);
+}
+
+export function recordActivityStars(save: SaveDataV1, activityId: string, stars: number): boolean {
+  const clamped = Math.max(0, Math.min(3, Math.round(stars)));
+  const map = save.bestActivityStars ?? {};
+  const prev = map[activityId] ?? 0;
+  if (clamped > prev) {
+    map[activityId] = clamped;
+    save.bestActivityStars = map;
+    return true;
+  }
+  return false;
+}
+
+export function addExtractedHotRide(save: SaveDataV1, vehicleId: string): void {
+  const list = save.extractedHotRides ?? [];
+  if (!list.includes(vehicleId)) {
+    list.push(vehicleId);
+    save.extractedHotRides = list;
+  }
+}
 export const XP_PER_PASS_TIER = 500;
 export const MAX_PASS_TIER = 30;
 
@@ -201,6 +231,9 @@ export function createDefaultSave(): SaveDataV1 {
     grandStage: 0,
     contractsDayKey: 111,
     rivalStats: {},
+    bestActivityStars: {},
+    extractedHotRides: [],
+    copRankXp: 0,
     speedPassXp: 0,
     speedPassTier: 1,
     claimedPassTiers: [],
@@ -225,6 +258,7 @@ export function createDefaultSave(): SaveDataV1 {
       musicVolume: 0.42,
       muted: false,
       radioStation: 'synth',
+      weather: 'clear',
       cameraMode: 'chaseNear',
       cloakedTags: false,
       timeOfDay: 'sunset',
@@ -234,6 +268,7 @@ export function createDefaultSave(): SaveDataV1 {
       bloomEnabled: true,
       shadowQuality: '2048',
       minimalHud: false,
+      touchSensitivity: 1.0,
     },
   };
 }
@@ -360,6 +395,18 @@ export function migrateSave(raw: unknown): SaveDataV1 {
     seasonCount: Math.max(1, Math.round(safeNum(obj.seasonCount, 1, 1))),
     grandStage: Math.min(2, Math.max(0, Math.round(safeNum(obj.grandStage, 0, 0)))),
     contractsDayKey: typeof obj.contractsDayKey === 'number' && Number.isFinite(obj.contractsDayKey) ? obj.contractsDayKey : 111,
+    bestActivityStars: (() => {
+      if (!obj.bestActivityStars || typeof obj.bestActivityStars !== 'object') return {};
+      const out: Record<string, number> = {};
+      for (const [k, v] of Object.entries(obj.bestActivityStars)) {
+        if (typeof v === 'number' && Number.isFinite(v)) out[k] = Math.max(0, Math.min(3, Math.round(v)));
+      }
+      return out;
+    })(),
+    extractedHotRides: Array.isArray(obj.extractedHotRides)
+      ? obj.extractedHotRides.filter((id): id is string => typeof id === 'string')
+      : [],
+    copRankXp: safeNum(obj.copRankXp, 0, 0),
     rivalStats: (() => {
       if (!obj.rivalStats || typeof obj.rivalStats !== 'object') return {};
       const out: Record<string, RivalStatRecord> = {};
@@ -402,6 +449,7 @@ export function migrateSave(raw: unknown): SaveDataV1 {
       const validKey = (v: unknown, fb: string) =>
         typeof v === 'string' && /^(Key[A-Z]|Digit[0-9]|BracketLeft|BracketRight|ShiftLeft|ShiftRight|Comma|Period)$/.test(v) ? v : fb;
       const validRadio: RadioStationId[] = ['synth', 'phonk', 'breakbeat', 'off'];
+      const validWeather: WeatherPreset[] = ['clear', 'overcast', 'rain', 'storm', 'auto'];
       return {
         ...fallback.settings,
         ...rawSettings,
@@ -409,6 +457,13 @@ export function migrateSave(raw: unknown): SaveDataV1 {
         radioStation: validRadio.includes(rawSettings.radioStation as RadioStationId)
           ? (rawSettings.radioStation as RadioStationId)
           : fallback.settings.radioStation,
+        weather: validWeather.includes(rawSettings.weather as WeatherPreset)
+          ? (rawSettings.weather as WeatherPreset)
+          : fallback.settings.weather,
+        touchSensitivity:
+          typeof rawSettings.touchSensitivity === 'number' && Number.isFinite(rawSettings.touchSensitivity)
+            ? Math.max(0.5, Math.min(1.5, rawSettings.touchSensitivity))
+            : fallback.settings.touchSensitivity,
         shiftUpKey: validKey(rawSettings.shiftUpKey, fallback.settings.shiftUpKey),
         shiftDownKey: validKey(rawSettings.shiftDownKey, fallback.settings.shiftDownKey),
         masterVolume: clamp01(rawSettings.masterVolume, fallback.settings.masterVolume),

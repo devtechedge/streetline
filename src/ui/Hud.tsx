@@ -33,6 +33,10 @@ interface HudProps {
   onResetCar: () => void;
   onOpenGarage: () => void;
   onTouchInput: (patch: Partial<InputState>) => void;
+  onReplayTogglePause?: () => void;
+  onReplaySpeed?: (speed: number) => void;
+  onReplayScrub?: (norm: number) => void;
+  onReplayExit?: () => void;
 }
 
 export const Hud = React.memo(function Hud({
@@ -48,6 +52,10 @@ export const Hud = React.memo(function Hud({
   onResetCar,
   onOpenGarage,
   onTouchInput,
+  onReplayTogglePause,
+  onReplaySpeed,
+  onReplayScrub,
+  onReplayExit,
 }: HudProps) {
   const mapCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -256,6 +264,40 @@ export const Hud = React.memo(function Hud({
         <div className="absolute top-16 left-1/2 -translate-x-1/2 px-3 py-1 bg-black/65 border-b-2 border-[#f5d000] flex items-center gap-2 text-xs font-extrabold tracking-widest uppercase">
           <span style={{ color: accentHex }}>NEXT</span>
           <span className="text-white tabular-nums">{ev.nextCheckpointDist}m</span>
+        </div>
+      )}
+
+      {/* Wrong-Way Warning Banner */}
+      {!minimal && hud.wrongWay && !hud.replayActive && (
+        <div className="fixed top-28 left-1/2 -translate-x-1/2 px-5 py-1.5 bg-[#ff1f5a]/90 border border-white/40 text-white font-display italic text-base uppercase tracking-[0.2em] animate-pulse">
+          Wrong Way
+        </div>
+      )}
+
+      {/* Transient Radio Station Toast [KeyN] */}
+      {hud.radioToast && (
+        <div
+          data-testid="radio-toast"
+          className="fixed top-24 right-2 sm:top-16 sm:right-4 px-2.5 sm:px-3 py-1 hud-panel border-l-2 border-[#00f0ff] text-[10px] sm:text-[11px] font-telemetry uppercase tracking-wider text-white max-w-[68vw] truncate"
+        >
+          FM · {hud.radioToast.replace(/^RADIO\s*·\s*/i, '')}
+        </div>
+      )}
+
+      {/* Slipstream Drafting Active Badge */}
+      {!minimal && hud.slipstreamActive && !hud.replayActive && (
+        <div
+          data-testid="slipstream-badge"
+          className="fixed bottom-36 right-4 px-2.5 py-0.5 bg-[#00f0ff]/20 border border-[#00f0ff]/75 text-[10px] font-display uppercase tracking-widest text-[#00f0ff]"
+        >
+          Slipstream +
+        </div>
+      )}
+
+      {/* Active Weather Pill (only when non-clear) */}
+      {!minimal && hud.weatherActive && hud.weatherActive !== 'clear' && (
+        <div className="fixed top-24 left-4 px-2 py-0.5 bg-black/65 border border-white/15 text-[10px] font-telemetry uppercase tracking-wider text-[#38bdf8]">
+          {hud.weatherActive}
         </div>
       )}
 
@@ -682,6 +724,22 @@ export const Hud = React.memo(function Hud({
 
         {!minimal && (
           <>
+            {/* Optimal RPM Shift-Light Strip */}
+            <div className="w-32 sm:w-48 grid grid-cols-8 gap-0.5 h-1">
+              {Array.from({ length: 8 }, (_, idx) => {
+                const thresh = 0.56 + idx * 0.05;
+                const lit = hud.rpm >= thresh;
+                const color = idx >= 6 ? dangerHex : idx >= 4 ? accentHex : okHex;
+                return (
+                  <div
+                    key={idx}
+                    className="h-full"
+                    style={{ backgroundColor: lit ? color : 'rgba(255,255,255,0.12)' }}
+                  />
+                );
+              })}
+            </div>
+
             {/* Tachometer Bar */}
             <div className="w-32 sm:w-48 h-2 bg-black/75 border border-white/15 overflow-hidden skew-accent">
               <div
@@ -736,59 +794,129 @@ export const Hud = React.memo(function Hud({
         )}
       </div>
 
+      {/* Compact Action Replay Bar */}
+      {hud.replayActive && (
+        <div
+          data-testid="replay-bar"
+          className="fixed bottom-4 left-1/2 -translate-x-1/2 w-[min(92vw,520px)] hud-panel p-2.5 pointer-events-auto flex flex-col gap-1.5"
+        >
+          <div className="flex items-center justify-between gap-2 text-[10px] font-telemetry uppercase">
+            <span className="text-[#00f0ff] font-bold">
+              Replay · {((hud.replayProgress ?? 0) * (hud.replayDuration ?? 0)).toFixed(1)}s / {(hud.replayDuration ?? 0).toFixed(1)}s
+            </span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => onReplayTogglePause?.()}
+                className="px-2 py-0.5 border border-white/20 text-white hover:border-[#f5d000] cursor-pointer"
+              >
+                {hud.replayPaused ? 'Play' : 'Pause'}
+              </button>
+              {[0.25, 0.5, 1].map((spd) => (
+                <button
+                  key={spd}
+                  type="button"
+                  onClick={() => onReplaySpeed?.(spd)}
+                  className={`px-1.5 py-0.5 border cursor-pointer ${
+                    (hud.replaySpeed ?? 1) === spd
+                      ? 'bg-[#f5d000] text-[#0c0e12] border-[#f5d000] font-bold'
+                      : 'border-white/20 text-slate-300'
+                  }`}
+                >
+                  {spd}x
+                </button>
+              ))}
+              <button
+                type="button"
+                data-testid="exit-replay"
+                onClick={() => onReplayExit?.()}
+                className="px-2 py-0.5 bg-[#ff1f5a] text-white font-bold cursor-pointer"
+              >
+                Exit
+              </button>
+            </div>
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={1}
+            step={0.005}
+            value={hud.replayProgress ?? 0}
+            aria-label="Replay Timeline"
+            onChange={(e) => onReplayScrub?.(Number(e.target.value))}
+            className="sl-slider w-full"
+          />
+        </div>
+      )}
+
       {/* Responsive On-Screen Touch Controls (placed cleanly above bottom HUD dock on small screens) */}
-      <div className="fixed bottom-44 left-3 right-3 flex justify-between pointer-events-none sm:hidden">
-        <div className="flex gap-2 pointer-events-auto">
-          <button
-            type="button"
-            aria-label="Steer Left"
-            onPointerDown={() => onTouchInput({ steer: -1 })}
-            onPointerUp={() => onTouchInput({ steer: 0 })}
-            onPointerCancel={() => onTouchInput({ steer: 0 })}
-            className="w-12 h-12 hud-panel font-display text-lg text-white active:bg-[#f5d000] active:text-black"
-          >
-            ◀
-          </button>
-          <button
-            type="button"
-            aria-label="Steer Right"
-            onPointerDown={() => onTouchInput({ steer: 1 })}
-            onPointerUp={() => onTouchInput({ steer: 0 })}
-            onPointerCancel={() => onTouchInput({ steer: 0 })}
-            className="w-12 h-12 hud-panel font-display text-lg text-white active:bg-[#f5d000] active:text-black"
-          >
-            ▶
-          </button>
+      {!hud.replayActive && (
+        <div className="fixed bottom-44 left-3 right-3 flex justify-between pointer-events-none sm:hidden">
+          <div className="flex gap-1.5 pointer-events-auto">
+            <button
+              type="button"
+              aria-label="Steer Left"
+              onPointerDown={() => onTouchInput({ steer: -Math.min(1.4, Math.max(0.5, hud.touchSensitivity ?? 1)) })}
+              onPointerUp={() => onTouchInput({ steer: 0 })}
+              onPointerCancel={() => onTouchInput({ steer: 0 })}
+              className="w-11 h-12 hud-panel font-display text-lg text-white active:bg-[#f5d000] active:text-black"
+            >
+              ◀
+            </button>
+            <button
+              type="button"
+              aria-label="Steer Right"
+              onPointerDown={() => onTouchInput({ steer: Math.min(1.4, Math.max(0.5, hud.touchSensitivity ?? 1)) })}
+              onPointerUp={() => onTouchInput({ steer: 0 })}
+              onPointerCancel={() => onTouchInput({ steer: 0 })}
+              className="w-11 h-12 hud-panel font-display text-lg text-white active:bg-[#f5d000] active:text-black"
+            >
+              ▶
+            </button>
+            <button
+              type="button"
+              aria-label="Handbrake"
+              data-testid="touch-handbrake"
+              onPointerDown={() => onTouchInput({ handbrake: true })}
+              onPointerUp={() => onTouchInput({ handbrake: false })}
+              onPointerCancel={() => onTouchInput({ handbrake: false })}
+              className="w-10 h-12 hud-panel border border-[#ff5f00]/70 font-display text-[10px] text-[#ff5f00] uppercase active:bg-[#ff5f00] active:text-black"
+            >
+              HB
+            </button>
+          </div>
+          <div className="flex gap-1.5 pointer-events-auto">
+            <button
+              type="button"
+              aria-label="Burst Nitrous"
+              onPointerDown={() => onTouchInput({ burstJustPressed: true })}
+              className="w-11 h-12 bg-[#f5d000] text-black font-display text-xs uppercase"
+            >
+              BST
+            </button>
+            <button
+              type="button"
+              aria-label="Brake"
+              onPointerDown={() => onTouchInput({ brake: 1 })}
+              onPointerUp={() => onTouchInput({ brake: 0 })}
+              onPointerCancel={() => onTouchInput({ brake: 0 })}
+              className="w-11 h-12 bg-[#ff1f5a]/85 text-white font-display text-xs uppercase"
+            >
+              BRK
+            </button>
+            <button
+              type="button"
+              aria-label="Gas"
+              onPointerDown={() => onTouchInput({ throttle: 1 })}
+              onPointerUp={() => onTouchInput({ throttle: 0 })}
+              onPointerCancel={() => onTouchInput({ throttle: 0 })}
+              className="w-12 h-12 bg-[#10b981] text-black font-display text-xs uppercase"
+            >
+              GAS
+            </button>
+          </div>
         </div>
-        <div className="flex gap-2 pointer-events-auto">
-          <button
-            type="button"
-            aria-label="Burst Nitrous"
-            onPointerDown={() => onTouchInput({ burstJustPressed: true })}
-            className="w-12 h-12 bg-[#f5d000] text-black font-display text-xs uppercase"
-          >
-            BST
-          </button>
-          <button
-            type="button"
-            aria-label="Brake"
-            onPointerDown={() => onTouchInput({ brake: 1 })}
-            onPointerUp={() => onTouchInput({ brake: 0 })}
-            className="w-12 h-12 bg-[#ff1f5a]/85 text-white font-display text-xs uppercase"
-          >
-            BRK
-          </button>
-          <button
-            type="button"
-            aria-label="Gas"
-            onPointerDown={() => onTouchInput({ throttle: 1 })}
-            onPointerUp={() => onTouchInput({ throttle: 0 })}
-            className="w-14 h-12 bg-[#10b981] text-black font-display text-xs uppercase"
-          >
-            GAS
-          </button>
-        </div>
-      </div>
+      )}
     </div>
   );
 });

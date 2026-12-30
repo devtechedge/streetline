@@ -21,13 +21,34 @@ import {
 import { RIVAL_PROFILES } from './rivals';
 import { addBurstCharge, createInitialNitrousState, getBurstTier, stepNitrous } from './nitrous';
 import {
+  computeActivityStars,
   createBayshoreWorld,
   getSurfaceProfileAt,
   getTrafficSignalState,
   queryGroundHeight,
   resolveBuildingCollision,
 } from './world';
-import { createVehicleState, resolveVehicleToVehicleCollision, stepVehiclePhysics } from './physics';
+import {
+  computeSlipstreamBoost,
+  createVehicleState,
+  resolveVehicleToVehicleCollision,
+  stepVehiclePhysics,
+} from './physics';
+import {
+  WEATHER_CYCLE_DURATION_SEC,
+  WEATHER_MIN_LIGHTNING_COOLDOWN_SEC,
+  createWeatherState,
+  setWeatherPreset,
+  stepWeather,
+} from './weather';
+import {
+  REPLAY_MAX_FRAMES,
+  clearReplayBuffer,
+  createReplayBuffer,
+  getReplayDuration,
+  sampleReplayAt,
+  stepReplayRecorder,
+} from './replay';
 import {
   createEmptyInput,
   createInitialPursuitState,
@@ -48,15 +69,19 @@ import {
 } from './pursuitTech';
 import {
   RIVAL_SIDE_BETS,
+  addCopRankXp,
+  addExtractedHotRide,
   addSpeedPassXp,
   bankSessionCash,
   claimSpeedPassTier,
   createDefaultSave,
   escrowSideBet,
   forfeitSessionCash,
+  getCopRankFromXp,
   hasBeatenAllRivals,
   heatMultiplier,
   migrateSave,
+  recordActivityStars,
   recordRivalOutcome,
   rotateContractsIfNeeded,
   settleSideBet,
@@ -1124,4 +1149,154 @@ test('stepRoadblockCollisions breaches gap lane softly and knocks back flanking 
   assert.ok(sidePlayer.hp < initialHp, 'flanking roadblock crash must reduce HP');
   assert.ok(sidePlayer.vz > 0, 'flanking roadblock crash must knock player away');
 });
+
+test('weather state machine interpolates wetness, cycles auto presets, and clamps lightning cooldown', () => {
+  const ws = createWeatherState('clear');
+  assert.equal(ws.active, 'clear');
+  assert.ok(ws.wetness <= 0.1, `expected dry clear baseline wetness, got ${ws.wetness}`);
+
+  setWeatherPreset(ws, 'rain', false);
+  for (let i = 0; i < 600; i++) stepWeather(ws, 1 / 60, { allowLightning: true });
+  assert.equal(ws.active, 'rain');
+  assert.ok(ws.wetness > 0.65, `expected wet roads in rain, got ${ws.wetness}`);
+  assert.ok(ws.rainDensity > 0.45, `expected active rain particles, got ${ws.rainDensity}`);
+  assert.ok(ws.gripMultiplier < 0.96, `expected reduced rain grip, got ${ws.gripMultiplier}`);
+
+  // Storm lightning triggers respect minimum cooldown and dampen under reducedFlash
+  setWeatherPreset(ws, 'storm', true);
+  let lastTriggerTime = -999;
+  let triggers = 0;
+  for (let i = 0; i < 60 * 30; i++) {
+    const t = i / 60;
+    const ev = stepWeather(ws, 1 / 60, { allowLightning: true, reducedFlash: true });
+    if (ev.thunderTriggered) {
+      if (triggers > 0) {
+        assert.ok(t - lastTriggerTime >= WEATHER_MIN_LIGHTNING_COOLDOWN_SEC - 0.1);
+      }
+      lastTriggerTime = t;
+      triggers++;
+    }
+    assert.ok(ws.lightningFlash <= 0.45, `reducedFlash must clamp lightning glare, got ${ws.lightningFlash}`);
+  }
+  assert.ok(triggers >= 1, 'storm should trigger at least one thunderclap over 30s');
+
+  // Auto cycle advances after WEATHER_CYCLE_DURATION_SEC
+  const auto = createWeatherState('auto', 0);
+  const startActive = auto.active;
+  for (let i = 0; i < Math.ceil((WEATHER_CYCLE_DURATION_SEC + 2) * 60); i++) {
+    stepWeather(auto, 1 / 60);
+  }
+  assert.notEqual(auto.active, startActive, 'auto weather mode should cycle after duration');
+});
+
+test('replay ring buffer caps at 360 frames and interpolates heading wrap cleanly', () => {
+  const buf = createReplayBuffer();
+  const totalSteps = (REPLAY_MAX_FRAMES + 40) * 3; // 60Hz driving 20Hz recorder past ring capacity
+  for (let i = 0; i < totalSteps; i++) {
+    const heading = i < 600 ? Math.PI - 0.1 : -Math.PI + 0.1;
+    stepReplayRecorder(buf, 1 / 60, (slot) => {
+      slot.player.x = i;
+      slot.player.y = 0;
+      slot.player.z = -i;
+      slot.player.heading = heading;
+      slot.player.pitch = 0;
+      slot.player.roll = 0;
+      slot.player.steer = 0.2;
+      slot.player.speed = 35;
+      slot.player.drifting = false;
+    });
+  }
+  assert.equal(buf.count, REPLAY_MAX_FRAMES);
+  assert.ok(getReplayDuration(buf) >= 17.5);
+
+  const out = createReplayBuffer().frames[0];
+  assert.equal(sampleReplayAt(buf, 0.5, out), true);
+  assert.ok(Math.abs(Math.abs(out.player.heading) - Math.PI) < 0.25, 'heading interpolation should wrap shortest way across ±PI');
+
+  clearReplayBuffer(buf);
+  assert.equal(buf.count, 0);
+  assert.equal(sampleReplayAt(buf, 0.5, out), false);
+});
+
+test('computeSlipstreamBoost activates behind aligned moving cars only', () => {
+  const player = { x: 0, z: 0, heading: 0, speed: 35 };
+  assert.equal(computeSlipstreamBoost({ ...player, speed: 10 }, [{ x: 0, z: -15, heading: 0, speed: 30 }]), 0);
+  assert.equal(computeSlipstreamBoost(player, [{ x: 18, z: -15, heading: 0, speed: 30 }]), 0);
+  assert.equal(computeSlipstreamBoost(player, [{ x: 0, z: -50, heading: 0, speed: 30 }]), 0);
+  const boost = computeSlipstreamBoost(player, [{ x: 0, z: -16, heading: 0, speed: 34 }]);
+  assert.ok(boost > 0.6, `expected strong slipstream boost directly behind car, got ${boost}`);
+});
+
+test('expanded Bayshore activities and computeActivityStars ratings work cleanly', () => {
+  const world = createBayshoreWorld();
+  assert.ok(world.ramps.length >= 10, `expected >= 10 ramps, got ${world.ramps.length}`);
+  const traps = world.activities.filter((a) => a.kind === 'speedTrap');
+  const zones = world.activities.filter((a) => a.kind === 'driftZone');
+  const smashables = world.activities.filter((a) => a.kind === 'billboard' || a.kind === 'crate');
+  assert.ok(traps.length >= 10, `expected >= 10 speed traps, got ${traps.length}`);
+  assert.ok(zones.length >= 8, `expected >= 8 drift zones, got ${zones.length}`);
+  assert.ok(smashables.length >= 26, `expected >= 26 smashables, got ${smashables.length}`);
+
+  const trap = traps[0];
+  const tTarget = trap.targetSpeedMps ?? 56;
+  assert.equal(computeActivityStars(trap, tTarget * 0.5), 0);
+  assert.equal(computeActivityStars(trap, tTarget * 0.7), 1);
+  assert.equal(computeActivityStars(trap, tTarget * 0.95), 2);
+  assert.equal(computeActivityStars(trap, tTarget * 1.2), 3);
+
+  const zone = zones[0];
+  const zTarget = zone.targetDriftScore ?? 2500;
+  assert.equal(computeActivityStars(zone, zTarget * 1.2), 3);
+});
+
+test('dragRace grades PERFECT, GOOD, and WHEELSPIN launches with chassis squat', () => {
+  const world = createBayshoreWorld();
+  const course = world.courses.drag_quarter;
+  const spec = getVehicleSpec('solara_sc');
+
+  const runLaunch = (rpm: number) => {
+    const state = createDragRace(course);
+    state.stagingTimer = 0.005;
+    state.rpm = rpm;
+    const p = createVehicleState('p', spec, 0, 0, 0);
+    stepDragRace(state, p, createEmptyInput(), 1 / 60);
+    return { state, p };
+  };
+
+  const perfect = runLaunch(0.76);
+  assert.equal(perfect.state.reactionGrade, 'PERFECT');
+  assert.ok(perfect.p.loadTransferLong > 0.8);
+
+  const wheelspin = runLaunch(0.98);
+  assert.equal(wheelspin.state.reactionGrade, 'WHEELSPIN');
+
+  const good = runLaunch(0.45);
+  assert.equal(good.state.reactionGrade, 'GOOD');
+});
+
+test('cop rank XP, activity stars, and extracted Hot Rides persist with backward-compat defaults', () => {
+  const save = createDefaultSave();
+  assert.equal(getCopRankFromXp(0), 1);
+  assert.equal(addCopRankXp(save, 1200), 4);
+  assert.equal(save.copRankXp, 1200);
+
+  assert.equal(recordActivityStars(save, 'trap_1', 2), true);
+  assert.equal(save.bestActivityStars?.trap_1, 2);
+  assert.equal(recordActivityStars(save, 'trap_1', 1), false); // never downgrades PB stars
+  assert.equal(save.bestActivityStars?.trap_1, 2);
+  assert.equal(recordActivityStars(save, 'trap_1', 3), true);
+  assert.equal(save.bestActivityStars?.trap_1, 3);
+
+  addExtractedHotRide(save, 'aegis_hyper');
+  addExtractedHotRide(save, 'aegis_hyper');
+  assert.deepEqual(save.extractedHotRides, ['aegis_hyper']);
+
+  const migrated = migrateSave({ bankedCash: 5000, settings: { timeOfDay: 'day' } });
+  assert.equal(migrated.copRankXp, 0);
+  assert.deepEqual(migrated.bestActivityStars, {});
+  assert.deepEqual(migrated.extractedHotRides, []);
+  assert.equal(migrated.settings.weather, 'clear');
+  assert.equal(migrated.settings.touchSensitivity, 1);
+});
+
 

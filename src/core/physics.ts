@@ -146,7 +146,8 @@ export function stepVehiclePhysics(
   driftProTires: boolean,
   isPlayer = false,
   transmissionMode: TransmissionMode = 'auto',
-  tireCompound?: TireCompound
+  tireCompound?: TireCompound,
+  weatherEnv?: { gripMultiplier: number; aquaplaneDrag: number; slipstreamBoost?: number }
 ): PhysicsStepEvents {
   const safeDt = Math.min(dt, MAX_FRAME_DT);
 
@@ -305,6 +306,13 @@ export function stepVehiclePhysics(
   const bikeAccelBonus = spec.isBike ? 1.16 : 1.0;
   const rearSquatGrip = 1 + Math.max(0, v.loadTransferLong) * (spec.drivetrain === 'FWD' ? -0.06 : 0.12);
 
+  const weatherGrip = weatherEnv ? clamp(weatherEnv.gripMultiplier, 0.72, 1.0) : 1.0;
+  const awdWeatherBonus = spec.drivetrain === 'AWD' ? 1 + (1 - weatherGrip) * 0.45 : 1.0;
+  const effWeatherGrip = Math.min(1.0, weatherGrip * awdWeatherBonus);
+  const aquaplaneDrag = weatherEnv ? clamp(weatherEnv.aquaplaneDrag, 0, 0.08) : 0;
+  const slipstreamBonus = weatherEnv?.slipstreamBoost ? clamp(weatherEnv.slipstreamBoost, 0, 1) : 0;
+  const effTopSpeed = topSpeed * (1 + slipstreamBonus * 0.11);
+
   // Engine drive & braking force
   let accelForce = 0;
   if (!v.airborne) {
@@ -318,10 +326,11 @@ export function stepVehiclePhysics(
         revCutMult *
         awdLaunchBonus *
         bikeAccelBonus *
+        (1 + slipstreamBonus * 0.16) *
         clamp(rearSquatGrip, 0.88, 1.2);
       // Soft top-speed taper
-      if (forwardSpeed > topSpeed * 0.78) {
-        const over = (forwardSpeed - topSpeed * 0.78) / Math.max(10, topSpeed * 0.22);
+      if (forwardSpeed > effTopSpeed * 0.78) {
+        const over = (forwardSpeed - effTopSpeed * 0.78) / Math.max(10, effTopSpeed * 0.22);
         accelForce *= Math.max(0.08, 1 - over);
       }
       // In manual mode, hitting a gear ceiling sharply flattens pull so short-shifting/upshifting matters!
@@ -331,16 +340,16 @@ export function stepVehiclePhysics(
     }
     if (input.brake > 0.01) {
       if (forwardSpeed > 2.0) {
-        accelForce -= stats.brake * input.brake * Math.min(1.08, surface.gripMult);
+        accelForce -= stats.brake * input.brake * Math.min(1.08, surface.gripMult * effWeatherGrip);
       } else {
         accelForce -= stats.accel * 0.52 * input.brake;
       }
     }
-    // Surface rolling resistance & drag
-    const drag = input.handbrake ? 1.85 : surface.rollingResistance + absSpeed * 0.0042;
+    // Surface rolling resistance, weather aquaplane drag & aero drag
+    const drag = input.handbrake ? 1.85 : surface.rollingResistance + aquaplaneDrag + absSpeed * 0.0042;
     accelForce -= forwardSpeed * drag;
     forwardSpeed += accelForce * safeDt;
-    forwardSpeed = clamp(forwardSpeed, -22, topSpeed * 1.18);
+    forwardSpeed = clamp(forwardSpeed, -22, effTopSpeed * 1.18);
   }
 
   // Progressive drivetrain-aware grip-to-slip drift curve (no purely binary jump!)
@@ -377,6 +386,7 @@ export function stepVehiclePhysics(
     (stats.grip + gripBonus) *
       tireParams.peakGrip *
       surface.gripMult *
+      effWeatherGrip *
       (v.puncturedTimer > 0 ? 0.55 : 1.0) *
       progressiveDrop,
     0.16,
@@ -739,3 +749,36 @@ export function resolveVehicleToVehicleCollision(
   }
   return impact;
 }
+
+/**
+ * Pure aerodynamic slipstream drafting calculation.
+ * Returns normalized draft strength (0..1) when tucked 5m..32m behind a moving vehicle aligned within ±14°.
+ */
+export function computeSlipstreamBoost(
+  player: Pick<VehicleState, 'x' | 'z' | 'heading' | 'speed'>,
+  targets: ReadonlyArray<{ x: number; z: number; heading: number; speed: number }>
+): number {
+  if (player.speed < 20) return 0;
+  const fx = -Math.sin(player.heading);
+  const fz = -Math.cos(player.heading);
+  let best = 0;
+  for (let i = 0; i < targets.length; i++) {
+    const t = targets[i];
+    if (t.speed < 12) continue;
+    const dx = t.x - player.x;
+    const dz = t.z - player.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 5 || dist > 32) continue;
+    const ahead = (dx * fx + dz * fz) / dist;
+    if (ahead < 0.94) continue;
+    const tfx = -Math.sin(t.heading);
+    const tfz = -Math.cos(t.heading);
+    const align = tfx * fx + tfz * fz;
+    if (align < 0.72) continue;
+    const distFactor = 1 - Math.abs(dist - 16) / 18;
+    const score = clamp(distFactor * ((ahead - 0.94) / 0.06) * 0.9 + 0.15, 0, 1);
+    if (score > best) best = score;
+  }
+  return best;
+}
+

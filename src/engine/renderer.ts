@@ -409,9 +409,9 @@ export class StreetlineRenderer {
       this.composer.addPass(new RenderPass(this.scene, this.camera));
       this.bloomPass = new UnrealBloomPass(
         new THREE.Vector2(Math.max(1, Math.ceil(w * 0.5)), Math.max(1, Math.ceil(h * 0.5))),
-        0.38,
-        0.48,
-        0.84
+        0.34,
+        0.42,
+        0.94
       );
       this.composer.addPass(this.bloomPass);
 
@@ -663,6 +663,31 @@ export class StreetlineRenderer {
     this.scene.environment = cached;
   }
 
+  public applyWeatherAtmosphere(fogMultiplier: number, lightningFlash: number): void {
+    const p = getSkyPalette(this.currentTimeOfDay);
+    const fog = this.scene.fog as THREE.FogExp2;
+    fog.density = p.fogDensity * Math.max(0.8, Math.min(2.4, fogMultiplier));
+    const flash = Math.max(0, Math.min(1, lightningFlash));
+    this.hemiLight.intensity = p.hemiInt + flash * 1.4;
+    this.keyLight.intensity = p.keyInt + flash * 2.2;
+    this.renderer.toneMappingExposure = p.exposure + flash * 0.16;
+  }
+
+  public setPhotoExposureBias(bias: number): void {
+    if (this.gradingPass) {
+      this.gradingPass.uniforms.uExposureBias.value = Math.max(-0.5, Math.min(0.6, bias));
+    }
+  }
+
+  public prewarmShaders(): void {
+    if (this.contextLost || this.isSoftwareGl) return;
+    try {
+      this.renderer.compile(this.scene, this.camera);
+    } catch {
+      // Non-fatal on drivers that restrict early shader compile
+    }
+  }
+
   public addShake(amount: number): void {
     this.shakeTrauma = Math.min(1.0, this.shakeTrauma + amount);
   }
@@ -688,7 +713,8 @@ export class StreetlineRenderer {
     dt: number,
     garageFootprint?: GarageVehicleFootprint,
     velX?: number,
-    velZ?: number
+    velZ?: number,
+    lookBack = false
   ): void {
     this.elapsedTime += dt;
     this.skyMat.uniforms.uTime.value = this.elapsedTime;
@@ -818,7 +844,13 @@ export class StreetlineRenderer {
     const pScale = isPortrait ? 1 + (1 - aspect) * 0.72 : 1;
     const pLift = isPortrait ? (1 - aspect) * 2.15 : 0;
 
-    if (mode === 'hood') {
+    if (lookBack) {
+      this.targetPos.set(px - bx * 6.8, py + 2.2 + pLift * 0.6, pz - bz * 6.8);
+      this.targetLook.set(px + bx * 22, py + 1.1, pz + bz * 22);
+    } else if (mode === 'bumper') {
+      this.targetPos.set(px - bx * 1.95, py + 0.74, pz - bz * 1.95);
+      this.targetLook.set(px - bx * 32, py + 0.72, pz - bz * 32);
+    } else if (mode === 'hood') {
       this.targetPos.set(px - bx * 0.35, py + 1.38, pz - bz * 0.35);
       this.targetLook.set(px + lookAheadX * 32, py + 1.12, pz + lookAheadZ * 32);
     } else if (mode === 'cinematicDrift') {
@@ -833,8 +865,8 @@ export class StreetlineRenderer {
       this.targetLook.set(px + lookAheadX * 19, py + (isPortrait ? 0.1 : 1.02), pz + lookAheadZ * 19);
     }
 
-    const kPos = mode === 'hood' ? 24 : 9.2;
-    const kLook = mode === 'hood' ? 28 : 13.0;
+    const kPos = lookBack || mode === 'hood' || mode === 'bumper' ? 28 : 9.2;
+    const kLook = lookBack || mode === 'hood' || mode === 'bumper' ? 32 : 13.0;
     if (this.snapNextCamera) {
       this.camPos.copy(this.targetPos);
       this.camLook.copy(this.targetLook);

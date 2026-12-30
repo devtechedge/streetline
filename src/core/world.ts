@@ -470,17 +470,21 @@ export function createBayshoreWorld(): BayshoreWorld {
     });
   });
 
-  // 6 Big-Air Jump Ramps across districts
+  // 10 Big-Air Jump Ramps across all 5 districts
   const ramps: RampDef[] = [
     { id: 'ramp_dt_n', x: 0, z: -260, heading: 0, width: 12, length: 18, height: 3.6, district: 'downtown' },
     { id: 'ramp_dt_s', x: 0, z: 300, heading: Math.PI, width: 12, length: 18, height: 3.6, district: 'downtown' },
+    { id: 'ramp_dt_spiral', x: -240, z: 120, heading: Math.PI * 0.5, width: 12, length: 18, height: 4.1, district: 'downtown' },
     { id: 'ramp_dock_1', x: 600, z: 580, heading: Math.PI * 0.5, width: 14, length: 20, height: 4.5, district: 'docks' },
     { id: 'ramp_dock_2', x: 600, z: 460, heading: -Math.PI * 0.5, width: 14, length: 18, height: 4.2, district: 'docks' },
+    { id: 'ramp_dock_double', x: 740, z: 520, heading: 0, width: 14, length: 20, height: 4.8, district: 'docks' },
     { id: 'ramp_canal', x: 610, z: -140, heading: -Math.PI * 0.5, width: 12, length: 16, height: 3.4, district: 'canals' },
+    { id: 'ramp_canal_draw', x: 460, z: -280, heading: 0, width: 12, length: 18, height: 3.9, district: 'canals' },
     { id: 'ramp_hwy', x: 860, z: 140, heading: 0, width: 14, length: 20, height: 4.0, district: 'highway' },
+    { id: 'ramp_hills_crest', x: -620, z: -340, heading: Math.PI * 0.25, width: 12, length: 18, height: 4.1, district: 'hills' },
   ];
 
-  // World activities: 4 Gas Stations, 2 Safehouses, 5 Speed Traps, 4 Drift Zones, 14 Smashable Billboards/Crates
+  // World activities: 4 Gas Stations, 2 Safehouses, 10 Speed Traps, 8 Drift Zones, 26 Smashable Billboards/Crates
   const activities: WorldActivity[] = [
     // 4 Gas Stations
     { id: 'gas_dt', kind: 'gasStation', x: 140, z: 220, radius: 18, heading: 0, district: 'downtown', label: 'Midtown Fuel & Repair' },
@@ -490,20 +494,29 @@ export function createBayshoreWorld(): BayshoreWorld {
     // 2 Safehouses
     { id: 'safe_dt', kind: 'safehouse', x: -140, z: 280, radius: 22, heading: 0, district: 'downtown', label: 'Downtown Loft Garage' },
     { id: 'safe_hills', kind: 'safehouse', x: -560, z: -420, radius: 22, heading: 0, district: 'hills', label: 'Touge Ridge Hideout' },
-    // 5 Speed Traps
+    // 10 Speed Traps
     { id: 'trap_1', kind: 'speedTrap', x: 0, z: -500, radius: 20, heading: 0, district: 'downtown', label: 'North Blvd Trap', targetSpeedMps: 56 },
     { id: 'trap_2', kind: 'speedTrap', x: 860, z: 0, radius: 22, heading: 0, district: 'highway', label: 'East Ring Trap', targetSpeedMps: 72 },
     { id: 'trap_3', kind: 'speedTrap', x: 0, z: 860, radius: 22, heading: Math.PI * 0.5, district: 'highway', label: 'South Viaduct Trap', targetSpeedMps: 70 },
     { id: 'trap_4', kind: 'speedTrap', x: 590, z: 420, radius: 20, heading: Math.PI * 0.5, district: 'docks', label: 'Dockside Sprint Trap', targetSpeedMps: 60 },
     { id: 'trap_5', kind: 'speedTrap', x: 590, z: 0, radius: 20, heading: Math.PI * 0.5, district: 'canals', label: 'Bridge Span Trap', targetSpeedMps: 64 },
-    // 4 Drift Zones
+    { id: 'trap_6', kind: 'speedTrap', x: -860, z: -120, radius: 22, heading: 0, district: 'highway', label: 'West Beltway Trap', targetSpeedMps: 74 },
+    { id: 'trap_7', kind: 'speedTrap', x: 0, z: 160, radius: 20, heading: 0, district: 'downtown', label: 'Bayshore Straight Trap', targetSpeedMps: 54 },
+    { id: 'trap_8', kind: 'speedTrap', x: -460, z: -640, radius: 20, heading: Math.PI * 0.5, district: 'hills', label: 'Ridge Line Trap', targetSpeedMps: 58 },
+    { id: 'trap_9', kind: 'speedTrap', x: 320, z: -520, radius: 20, heading: Math.PI * 0.5, district: 'canals', label: 'Marina Causeway Trap', targetSpeedMps: 62 },
+    { id: 'trap_10', kind: 'speedTrap', x: 760, z: 620, radius: 20, heading: 0, district: 'docks', label: 'Terminal Express Trap', targetSpeedMps: 65 },
+    // 8 Drift Zones
     { id: 'drift_1', kind: 'driftZone', x: -140, z: -140, radius: 36, heading: 0, district: 'downtown', label: 'Neon Hairpin Zone', targetDriftScore: 2500 },
     { id: 'drift_2', kind: 'driftZone', x: -640, z: -520, radius: 42, heading: 0, district: 'hills', label: 'Switchback Touge Zone', targetDriftScore: 4000 },
     { id: 'drift_3', kind: 'driftZone', x: 600, z: 580, radius: 44, heading: 0, district: 'docks', label: 'Container Yard Slide', targetDriftScore: 3500 },
     { id: 'drift_4', kind: 'driftZone', x: 420, z: -280, radius: 38, heading: 0, district: 'canals', label: 'Canal Bend Drift', targetDriftScore: 3000 },
+    { id: 'drift_5', kind: 'driftZone', x: 240, z: 240, radius: 38, heading: 0, district: 'downtown', label: 'Plaza Sweep Zone', targetDriftScore: 2800 },
+    { id: 'drift_6', kind: 'driftZone', x: -520, z: -240, radius: 40, heading: 0, district: 'hills', label: 'Canyon Crest Slide', targetDriftScore: 3600 },
+    { id: 'drift_7', kind: 'driftZone', x: -720, z: 320, radius: 42, heading: 0, district: 'highway', label: 'West Cloverleaf Drift', targetDriftScore: 3400 },
+    { id: 'drift_8', kind: 'driftZone', x: 520, z: -560, radius: 38, heading: 0, district: 'canals', label: 'Lock Basin Bend', targetDriftScore: 3200 },
   ];
 
-  // 14 Smashable Billboards / Street Barriers / Crates
+  // 26 Smashable Billboards / Street Barriers / Crates / Bollards
   const smashCoords: Array<{ x: number; z: number; kind: 'billboard' | 'crate'; district: DistrictId; label: string }> = [
     { x: 0, z: -180, kind: 'billboard', district: 'downtown', label: 'Overdrive Sign' },
     { x: 140, z: -60, kind: 'crate', district: 'downtown', label: 'Road Barrier' },
@@ -519,6 +532,18 @@ export function createBayshoreWorld(): BayshoreWorld {
     { x: 760, z: -260, kind: 'crate', district: 'canals', label: 'Bridge Cones' },
     { x: -580, z: -460, kind: 'billboard', district: 'hills', label: 'Summit Sign' },
     { x: -690, z: -620, kind: 'crate', district: 'hills', label: 'Guard Drums' },
+    { x: 180, z: -380, kind: 'billboard', district: 'downtown', label: 'Skyline Promo' },
+    { x: -320, z: 260, kind: 'crate', district: 'downtown', label: 'Traffic Cones' },
+    { x: 380, z: 60, kind: 'crate', district: 'downtown', label: 'Worksite Crates' },
+    { x: 840, z: 220, kind: 'billboard', district: 'highway', label: 'Ringway Sign' },
+    { x: -840, z: -240, kind: 'billboard', district: 'highway', label: 'Beltway Board' },
+    { x: 0, z: -840, kind: 'crate', district: 'highway', label: 'Highway Barrels' },
+    { x: 420, z: -580, kind: 'crate', district: 'canals', label: 'Canal Cones' },
+    { x: 680, z: -340, kind: 'billboard', district: 'canals', label: 'Harbor Ad Tower' },
+    { x: 520, z: 360, kind: 'crate', district: 'docks', label: 'Pier Bollards' },
+    { x: 800, z: 480, kind: 'billboard', district: 'docks', label: 'Freight Sign' },
+    { x: -480, z: -560, kind: 'crate', district: 'hills', label: 'Hairpin Cones' },
+    { x: -740, z: -320, kind: 'billboard', district: 'hills', label: 'Vista Billboard' },
   ];
   smashCoords.forEach((s, i) => {
     activities.push({
@@ -993,3 +1018,15 @@ export function resolveBuildingCollision(
     penetration: maxPen,
   };
 }
+
+/**
+ * Computes 0..3 star rating for Speed Trap and Drift Zone challenges.
+ */
+export function computeActivityStars(activity: WorldActivity, score: number): 0 | 1 | 2 | 3 {
+  const target = activity.kind === 'speedTrap' ? (activity.targetSpeedMps ?? 56) : (activity.targetDriftScore ?? 2500);
+  if (score >= target * 1.15) return 3;
+  if (score >= target * 0.9) return 2;
+  if (score >= target * 0.65) return 1;
+  return 0;
+}
+

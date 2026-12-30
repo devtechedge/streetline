@@ -869,6 +869,81 @@ export class ProceduralAudioEngine {
     o.stop(now + duration + 0.02);
   }
 
+  public playThunderclap(intensity = 0.85): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const len = Math.floor(this.ctx.sampleRate * 1.9);
+    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      const env = Math.pow(1 - i / len, 1.45) * (0.7 + 0.3 * Math.sin(i * 0.0021));
+      data[i] = (Math.random() * 2 - 1) * env;
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const flt = this.ctx.createBiquadFilter();
+    flt.type = 'lowpass';
+    flt.frequency.setValueAtTime(290, now);
+    flt.frequency.exponentialRampToValueAtTime(68, now + 1.65);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(Math.min(0.42, 0.24 * intensity), now + 0.06);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 1.85);
+    src.connect(flt);
+    flt.connect(g);
+    g.connect(this.sfxGain);
+    src.start(now);
+    src.stop(now + 1.9);
+  }
+
+  public playPassByWhoosh(speedNorm = 0.7): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const len = Math.floor(this.ctx.sampleRate * 0.34);
+    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const flt = this.ctx.createBiquadFilter();
+    flt.type = 'bandpass';
+    flt.Q.value = 1.6;
+    flt.frequency.setValueAtTime(980 + speedNorm * 650, now);
+    flt.frequency.exponentialRampToValueAtTime(240, now + 0.32);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(Math.min(0.16, 0.06 + speedNorm * 0.09), now + 0.09);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.33);
+    src.connect(flt);
+    flt.connect(g);
+    g.connect(this.sfxGain);
+    src.start(now);
+    src.stop(now + 0.34);
+  }
+
+  public playFinishAirhorn(): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    for (const detune of [-7, 0, 7]) {
+      const o = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      o.type = 'sawtooth';
+      o.frequency.setValueAtTime(261.63, now);
+      o.detune.value = detune;
+      const flt = this.ctx.createBiquadFilter();
+      flt.type = 'lowpass';
+      flt.frequency.value = 1400;
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.055, now + 0.04);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.62);
+      o.connect(flt);
+      flt.connect(g);
+      g.connect(this.sfxGain);
+      o.start(now);
+      o.stop(now + 0.65);
+    }
+  }
+
   public dispose(): void {
     if (this.musicTimer !== null) {
       window.clearTimeout(this.musicTimer);

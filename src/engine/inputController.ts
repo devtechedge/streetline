@@ -129,6 +129,10 @@ export class InputController {
     return inp;
   }
 
+  public isLookBackHeld(): boolean {
+    return this.keys.has('KeyB');
+  }
+
   private handleKeyDown = (e: KeyboardEvent): void => {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) {
       return;

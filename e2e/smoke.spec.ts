@@ -312,6 +312,63 @@ test('mobile driving HUD has zero horizontal overflow and non-overlapping top co
       mapBox.y + mapBox.height > pauseBox.y;
     expect(overlaps).toBe(false);
   }
+  await expect(page.getByTestId('touch-handbrake')).toBeVisible();
 });
+
+test('weather preset, SFX volume slider, Photo Mode, KeyN radio toast, and live #ghost= work cleanly', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+
+  await page.goto('/?autostart=1');
+  await expect(page.getByRole('button', { name: 'Open City Map' })).toBeVisible({ timeout: 60_000 });
+
+  // Radio toast on KeyN
+  await page.keyboard.press('n');
+  await expect(page.getByTestId('radio-toast')).toBeVisible({ timeout: 5_000 });
+
+  // Weather preset & SFX slider persist in localStorage
+  await page.getByRole('button', { name: 'Open City Map' }).click();
+  await page.getByRole('button', { name: /settings/i }).click();
+  await page.getByTestId('weather-preset-rain').click();
+  await page.getByTestId('sfx-volume-slider').fill('0.55');
+  await expect
+    .poll(
+      async () =>
+        page.evaluate(() => {
+          const raw = window.localStorage.getItem('streetline_overdrive_save_v1');
+          const parsed = raw ? (JSON.parse(raw) as { settings: { weather?: string; sfxVolume?: number } }) : null;
+          return `${parsed?.settings?.weather ?? ''}:${parsed?.settings?.sfxVolume ?? ''}`;
+        }),
+      { timeout: 15_000 }
+    )
+    .toBe('rain:0.55');
+
+  // Photo Mode open & exit
+  await page.getByRole('button', { name: 'Close Map' }).click();
+  await page.getByRole('button', { name: 'Pause Game' }).click();
+  await page.getByTestId('open-photo-mode').click();
+  await expect(page.getByTestId('exit-photo-mode')).toBeVisible({ timeout: 10_000 });
+  await page.getByTestId('exit-photo-mode').click();
+  await expect(page.getByRole('button', { name: 'Open City Map' })).toBeVisible({ timeout: 10_000 });
+
+  // Live #ghost= hashchange saves imported ghost code without reload
+  await page.evaluate(() => {
+    window.location.hash = 'ghost=G1%3Atest%3A123';
+  });
+  await expect
+    .poll(
+      async () =>
+        page.evaluate(() => {
+          const raw = window.localStorage.getItem('streetline_overdrive_save_v1');
+          const parsed = raw ? (JSON.parse(raw) as { bestGhosts?: Record<string, string> }) : null;
+          return parsed?.bestGhosts?.street_circuit ?? '';
+        }),
+      { timeout: 10_000 }
+    )
+    .toBe('G1:test:123');
+
+  expect(errors).toEqual([]);
+});
+
 
 

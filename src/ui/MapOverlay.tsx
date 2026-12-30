@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { X, Flag, Flame, Shield, Sun, Sunset, Moon, Zap, Trophy, CheckCircle2, Settings, RotateCcw, Gamepad2 } from 'lucide-react';
-import { GameModeId, GraphicsQuality, HotPursuitRole, RadioStationId, SaveDataV1, TimeOfDay } from '../core/types';
+import { GameModeId, GraphicsQuality, HotPursuitRole, RadioStationId, SaveDataV1, TimeOfDay, WeatherPreset } from '../core/types';
 import { RIVAL_SIDE_BETS, claimContract, claimSpeedPassTier, getSpeedPassReward, hasBeatenAllRivals, startNewSeason } from '../core/economy';
 import {
   GAMEPAD_ACTIONS,
@@ -34,16 +34,19 @@ interface MapOverlayProps {
   onUpdateSave: (next: SaveDataV1) => void;
   onResetSave: () => void;
   onGamepadBindingsChange?: (bindings: GamepadBindings) => void;
+  onImportGhostCode?: (code: string) => boolean;
   onClose: () => void;
 }
 
-export function MapOverlay({ save, onLaunchMode, onUpdateSave, onResetSave, onGamepadBindingsChange, onClose }: MapOverlayProps) {
+export function MapOverlay({ save, onLaunchMode, onUpdateSave, onResetSave, onGamepadBindingsChange, onImportGhostCode, onClose }: MapOverlayProps) {
   const [tab, setTab] = useState<MapTab>('events');
   const [selectedBet, setSelectedBet] = useState<string>('');
   const [hpRole, setHpRole] = useState<HotPursuitRole>(save.hotPursuitRole);
   const [padBindings, setPadBindings] = useState<GamepadBindings>(() => loadGamepadBindings());
   const [listeningAction, setListeningAction] = useState<GamepadAction | null>(null);
   const [listeningKey, setListeningKey] = useState<'shiftUpKey' | 'shiftDownKey' | null>(null);
+  const [ghostInput, setGhostInput] = useState('');
+  const [ghostMsg, setGhostMsg] = useState('');
 
   useEffect(() => {
     if (!listeningKey) return;
@@ -611,6 +614,37 @@ export function MapOverlay({ save, onLaunchMode, onUpdateSave, onResetSave, onGa
                   </button>
                 </div>
                 <div>
+                  <div className="text-slate-300 mb-1">WEATHER</div>
+                  <div className="grid grid-cols-5 gap-1">
+                    {([
+                      { id: 'clear' as WeatherPreset, label: 'Clear' },
+                      { id: 'overcast' as WeatherPreset, label: 'Cld' },
+                      { id: 'rain' as WeatherPreset, label: 'Rain' },
+                      { id: 'storm' as WeatherPreset, label: 'Storm' },
+                      { id: 'auto' as WeatherPreset, label: 'Auto' },
+                    ]).map((w) => (
+                      <button
+                        key={w.id}
+                        type="button"
+                        data-testid={`weather-preset-${w.id}`}
+                        onClick={() =>
+                          onUpdateSave({
+                            ...save,
+                            settings: { ...save.settings, weather: w.id },
+                          })
+                        }
+                        className={`py-2 uppercase font-display text-[10px] border cursor-pointer ${
+                          (save.settings.weather ?? 'clear') === w.id
+                            ? 'bg-[#f5d000] text-[#0c0e12] border-[#f5d000]'
+                            : 'border-white/15 text-white'
+                        }`}
+                      >
+                        {w.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div>
                   <div className="text-slate-300 mb-1">RADIO STATION [N]</div>
                   <div className="grid grid-cols-4 gap-1.5">
                     {([
@@ -685,6 +719,49 @@ export function MapOverlay({ save, onLaunchMode, onUpdateSave, onResetSave, onGa
                 </div>
                 <div>
                   <div className="flex justify-between mb-1">
+                    <span>SFX VOLUME</span>
+                    <span>{Math.round((save.settings.sfxVolume ?? 0.85) * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={save.settings.sfxVolume ?? 0.85}
+                    data-testid="sfx-volume-slider"
+                    aria-label="SFX Volume"
+                    onChange={(e) =>
+                      onUpdateSave({
+                        ...save,
+                        settings: { ...save.settings, sfxVolume: Number(e.target.value) },
+                      })
+                    }
+                    className="sl-slider w-full"
+                  />
+                </div>
+                <div>
+                  <div className="flex justify-between mb-1">
+                    <span>TOUCH STEER SENSITIVITY</span>
+                    <span>{Math.round((save.settings.touchSensitivity ?? 1) * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.5}
+                    max={1.4}
+                    step={0.05}
+                    value={save.settings.touchSensitivity ?? 1}
+                    aria-label="Touch Steering Sensitivity"
+                    onChange={(e) =>
+                      onUpdateSave({
+                        ...save,
+                        settings: { ...save.settings, touchSensitivity: Number(e.target.value) },
+                      })
+                    }
+                    className="sl-slider w-full"
+                  />
+                </div>
+                <div>
+                  <div className="flex justify-between mb-1">
                     <span>CAMERA SHAKE</span>
                     <span>{Math.round((save.settings.shakeIntensity ?? 1) * 100)}%</span>
                   </div>
@@ -704,6 +781,36 @@ export function MapOverlay({ save, onLaunchMode, onUpdateSave, onResetSave, onGa
                     aria-label="Camera Shake Intensity"
                   />
                 </div>
+                {onImportGhostCode && (
+                  <div>
+                    <div className="text-slate-300 mb-1">GHOST CHALLENGE IMPORT (G1:...)</div>
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        data-testid="ghost-import-input"
+                        value={ghostInput}
+                        onChange={(e) => {
+                          setGhostInput(e.target.value);
+                          setGhostMsg('');
+                        }}
+                        placeholder="Paste G1:... code"
+                        className="flex-1 bg-black/50 border border-white/20 px-2 py-1.5 text-[11px] text-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const ok = onImportGhostCode(ghostInput);
+                          setGhostMsg(ok ? 'Ghost loaded!' : 'Invalid G1: code');
+                          if (ok) setGhostInput('');
+                        }}
+                        className="px-3 py-1.5 bg-[#00f0ff] text-[#0c0e12] font-display text-[10px] uppercase cursor-pointer"
+                      >
+                        Load
+                      </button>
+                    </div>
+                    {ghostMsg && <div className="text-[10px] text-[#00f0ff] mt-1">{ghostMsg}</div>}
+                  </div>
+                )}
                 <div className="pt-2">
                   <button
                     type="button"

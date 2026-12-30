@@ -227,17 +227,19 @@ export class StreetArtVfxSystem {
         uTime: { value: 0 },
         uOpacity: { value: 0.28 },
         uColor: { value: new THREE.Color('#a8cbf0') },
+        uWind: { value: new THREE.Vector2(0.14, 0.24) },
       },
       vertexShader: `
         attribute float aEnd;
         uniform float uTime;
+        uniform vec2 uWind;
         varying float vFade;
         void main() {
           vec3 p = position;
-          float drop = mod(p.y - uTime * 38.0, 36.0);
-          p.y = drop - aEnd * 2.35;
-          p.x += aEnd * 0.14;
-          p.z += aEnd * 0.24;
+          float drop = mod(p.y - uTime * 40.0, 36.0);
+          p.y = drop - aEnd * 2.55;
+          p.x += aEnd * uWind.x * 2.2;
+          p.z += aEnd * uWind.y * 2.2;
           vFade = smoothstep(0.0, 3.5, drop) * smoothstep(36.0, 29.0, drop) * (1.0 - aEnd * 0.45);
           gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
         }
@@ -446,7 +448,11 @@ export class StreetArtVfxSystem {
     surfaceKind: SurfaceKind = 'tarmac',
     playerSpeed = 0,
     groundHeightFn?: (x: number, z: number) => number,
-    underCover = false
+    underCover = false,
+    rainDensity = 0,
+    wetness = 0,
+    windX = 0.14,
+    windZ = 0.24
   ): void {
     const bx = Math.sin(playerHeading) * 1.65;
     const bz = Math.cos(playerHeading) * 1.65;
@@ -459,7 +465,7 @@ export class StreetArtVfxSystem {
     const rrZ = playerZ + bz + rz;
 
     const shouldSkid = drifting || skidIntensity > 0.36;
-    const isWetSpray = (surfaceKind === 'wet' || isNight) && Math.abs(playerSpeed) > 26;
+    const isWetSpray = (surfaceKind === 'wet' || wetness > 0.48) && Math.abs(playerSpeed) > 22;
 
     // Emit realistic billowing tire smoke, dust plumes, wet road spray & surface-modulated skid marks
     this.smokeEmitAccum.val += dt;
@@ -659,12 +665,15 @@ export class StreetArtVfxSystem {
       this.skidDirty = false;
     }
 
-    // GPU shader-driven infinite falling rain (zero CPU buffer uploads, fades under overpasses)
-    this.rainLines.visible = isNight && !underCover;
+    // GPU shader-driven infinite falling rain (works day or night, scaled by rainDensity & wind, suppressed under overpasses)
+    const activeRain = Math.max(0, Math.min(1, rainDensity));
+    this.rainLines.visible = activeRain > 0.04 && !underCover;
     if (this.rainLines.visible) {
-      this.rainTime += dt;
+      this.rainTime += dt * (0.85 + activeRain * 0.45);
       this.rainLines.position.set(playerX, playerY, playerZ);
       this.rainMat.uniforms.uTime.value = this.rainTime;
+      this.rainMat.uniforms.uOpacity.value = (isNight ? 0.34 : 0.24) * activeRain;
+      (this.rainMat.uniforms.uWind.value as THREE.Vector2).set(windX, windZ);
     }
   }
 }

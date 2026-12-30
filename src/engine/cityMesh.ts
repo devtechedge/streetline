@@ -46,6 +46,7 @@ export interface CityMeshBundle {
   telegraphPool: THREE.Group;
   chopperSpotlight: THREE.Group;
   setTimeOfDay: (tod: TimeOfDay) => void;
+  setWeatherWetness: (wetness: number) => void;
   updateWater: (time: number) => void;
   updateTrafficSignals: (simTime: number) => void;
 }
@@ -164,6 +165,9 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
   const steelMat = new THREE.MeshStandardMaterial({ color: '#272f3b', roughness: 0.42, metalness: 0.78 });
   const darkMetalMat = new THREE.MeshStandardMaterial({ color: '#141920', roughness: 0.55, metalness: 0.68 });
 
+  // Track per-segment road materials so dynamic weather smoothly drives dry ↔ soaked mirror sheen
+  const roadMaterials: THREE.MeshStandardMaterial[] = [];
+
   // Build every road segment cleanly flush with world elevation + raised concrete sidewalks
   for (const seg of world.roads) {
     const dx = seg.x2 - seg.x1;
@@ -184,6 +188,7 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
     mat.map = tA;
     mat.roughnessMap = tR;
     mat.normalMap = tN;
+    roadMaterials.push(mat);
 
     const road = new THREE.Mesh(geo, mat);
     road.position.set(midX, midY - 0.11, midZ);
@@ -1299,7 +1304,7 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
       km.emissiveIntensity = kioskInt;
     }
     lobbyMat.emissiveIntensity = isDay ? 0.1 : isBlackout ? 0.3 : tod === 'night' ? 1.25 : 0.92;
-    lampPoolsMat.opacity = isDay ? 0.0 : isBlackout ? 0.16 : tod === 'night' ? 0.42 : 0.28;
+    lampPoolsMat.opacity = isDay ? 0.0 : isBlackout ? 0.12 : tod === 'night' ? 0.26 : 0.17;
     lampBulbMat.color.set(isDay ? '#cfd8e3' : '#ffdfa0');
     skyMat.emissiveIntensity = isDay ? 0.08 : tod === 'night' ? 0.95 : 0.65;
     if (tod === 'day') {
@@ -1337,6 +1342,29 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
     }
   };
 
+  let currentWetness = -1;
+  const setWeatherWetness = (wetness: number) => {
+    const w = Math.max(0, Math.min(1, wetness));
+    if (Math.abs(w - currentWetness) < 0.015) return;
+    currentWetness = w;
+    // Dry matte tarmac (roughness ~1.04, env 0.36) ↔ rain-slick puddles (roughness ~0.64, env 0.92)
+    const rough = 1.04 - w * 0.40;
+    const envInt = 0.36 + w * 0.56;
+    const shade = 1.0 - w * 0.18;
+    asphaltMat.roughness = rough;
+    asphaltMat.envMapIntensity = envInt;
+    asphaltMat.color.setRGB(shade, shade, shade);
+    sidewalkMat.roughness = 0.96 - w * 0.28;
+    sidewalkMat.envMapIntensity = 0.25 + w * 0.45;
+    for (let i = 0; i < roadMaterials.length; i++) {
+      const m = roadMaterials[i];
+      m.roughness = rough;
+      m.envMapIntensity = envInt;
+      m.color.setRGB(shade, shade, shade);
+    }
+  };
+  setWeatherWetness(0.12);
+
   return {
     group,
     asphaltMat,
@@ -1357,6 +1385,7 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
     telegraphPool,
     chopperSpotlight,
     setTimeOfDay,
+    setWeatherWetness,
     updateWater,
     updateTrafficSignals,
   };

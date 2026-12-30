@@ -20,6 +20,8 @@ export interface DragRaceState {
   rivalProgress: number;
   rivalSpeed: number;
   rivalTime: number;
+  reactionGrade?: 'PERFECT' | 'GOOD' | 'WHEELSPIN';
+  reactionTimeSec?: number;
   finished: boolean;
   result: ModeResultSummary | null;
 }
@@ -87,19 +89,30 @@ export function stepDragRace(
       const inGreen = state.rpm >= state.launchZone[0] && state.rpm <= state.launchZone[1];
       const warmGripBonus = state.burnoutHeat >= 0.45 ? 4.5 : state.burnoutHeat * 4.0;
       if (inGreen) {
-        state.shiftFeedback = state.burnoutHeat >= 0.45 ? 'PERFECT HOT-TIRE LAUNCH!' : 'PERFECT LAUNCH!';
+        state.reactionGrade = 'PERFECT';
+        state.reactionTimeSec = Math.max(0.01, Math.abs(state.rpm - 0.76) * 0.25);
+        state.shiftFeedback = state.burnoutHeat >= 0.45
+          ? `PERFECT ${state.reactionTimeSec.toFixed(3)}s · HOT SLICKS!`
+          : `PERFECT ${state.reactionTimeSec.toFixed(3)}s LAUNCH!`;
         player.vx = -Math.sin(player.heading) * (24 + warmGripBonus);
         player.vz = -Math.cos(player.heading) * (24 + warmGripBonus);
+        player.loadTransferLong = 0.95;
         player.nitrous.burstCharge = Math.min(300, player.nitrous.burstCharge + 100);
       } else if (state.rpm > state.launchZone[1]) {
-        state.shiftFeedback = 'WHEELSPIN! LATE GRIP';
+        state.reactionGrade = 'WHEELSPIN';
+        state.reactionTimeSec = Math.min(0.45, (state.rpm - state.launchZone[1]) * 0.9 + 0.14);
+        state.shiftFeedback = `WHEELSPIN! +${state.reactionTimeSec.toFixed(3)}s`;
         state.engineHeat += 14;
         player.vx = -Math.sin(player.heading) * (10 + warmGripBonus * 0.5);
         player.vz = -Math.cos(player.heading) * (10 + warmGripBonus * 0.5);
+        player.loadTransferLong = 0.55;
       } else {
-        state.shiftFeedback = 'GOOD LAUNCH';
+        state.reactionGrade = 'GOOD';
+        state.reactionTimeSec = Math.max(0.05, (state.launchZone[0] - state.rpm) * 0.45 + 0.06);
+        state.shiftFeedback = `GOOD LAUNCH · ${state.reactionTimeSec.toFixed(3)}s`;
         player.vx = -Math.sin(player.heading) * (15 + warmGripBonus * 0.65);
         player.vz = -Math.cos(player.heading) * (15 + warmGripBonus * 0.65);
+        player.loadTransferLong = 0.72;
       }
       state.shiftFeedbackTimer = 1.6;
       state.gear = 1;

@@ -17,6 +17,9 @@ import { BayshoreWorld, getDistrictAt } from '../core/world';
 import { LockdownState } from '../core/modes/lockdown';
 import { StreetRaceState } from '../core/modes/streetRace';
 
+import { ActiveWeather, RadioStationId, WeatherPreset } from '../core/types';
+import { getCopRankFromXp } from '../core/economy';
+
 export interface HudBuildInput {
   phase: GamePhase;
   mode: GameModeId;
@@ -32,6 +35,23 @@ export interface HudBuildInput {
   streetRace: StreetRaceState | null;
   lockdown: LockdownState | null;
   contextLost: boolean;
+  weatherActive?: ActiveWeather;
+  weatherPreset?: WeatherPreset;
+  rainDensity?: number;
+  wetness?: number;
+  radioStation?: RadioStationId;
+  radioToast?: string | null;
+  wrongWay?: boolean;
+  slipstreamActive?: boolean;
+  splitDeltaSec?: number | null;
+  lookBack?: boolean;
+  photoModeActive?: boolean;
+  replayActive?: boolean;
+  replayPaused?: boolean;
+  replaySpeed?: number;
+  replayProgress?: number;
+  replayDuration?: number;
+  lastGhostCode?: string | null;
 }
 
 export class HudSnapshotBuilder {
@@ -145,6 +165,25 @@ export class HudSnapshotBuilder {
       tier: stats.tier,
       vehicleName: spec.name,
       isBike: spec.isBike,
+      weatherActive: inp.weatherActive,
+      weatherPreset: inp.weatherPreset,
+      rainDensity: inp.rainDensity,
+      wetness: inp.wetness,
+      radioStation: inp.radioStation,
+      radioToast: inp.radioToast,
+      wrongWay: inp.wrongWay,
+      slipstreamActive: inp.slipstreamActive,
+      splitDeltaSec: inp.splitDeltaSec,
+      lookBack: inp.lookBack,
+      copRank: getCopRankFromXp(save.copRankXp),
+      touchSensitivity: save.settings.touchSensitivity ?? 1.0,
+      photoModeActive: inp.photoModeActive,
+      replayActive: inp.replayActive,
+      replayPaused: inp.replayPaused,
+      replaySpeed: inp.replaySpeed,
+      replayProgress: inp.replayProgress,
+      replayDuration: inp.replayDuration,
+      lastGhostCode: inp.lastGhostCode,
     };
   }
 }

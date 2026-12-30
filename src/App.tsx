@@ -13,6 +13,7 @@ import { PauseModal, ResultModal } from './ui/PauseModal';
 
 const Garage = lazy(() => import('./ui/Garage').then((m) => ({ default: m.Garage })));
 const MapOverlay = lazy(() => import('./ui/MapOverlay').then((m) => ({ default: m.MapOverlay })));
+const PhotoModeOverlay = lazy(() => import('./ui/PhotoModeOverlay').then((m) => ({ default: m.PhotoModeOverlay })));
 
 function StreetlineShell() {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -28,6 +29,13 @@ function StreetlineShell() {
   const [world, setWorld] = useState<BayshoreWorld | null>(null);
   const [result, setResult] = useState<ModeResultSummary | null>(null);
   const [isRecording, setIsRecording] = useState(false);
+  const [photoState, setPhotoState] = useState({
+    fov: 44,
+    tiltDeg: 0,
+    exposureBias: 0,
+    vignette: true,
+    letterbox: false,
+  });
 
   const recordingSupported =
     typeof window !== 'undefined' && typeof MediaRecorder !== 'undefined' && typeof HTMLCanvasElement.prototype.captureStream === 'function';
@@ -192,17 +200,27 @@ function StreetlineShell() {
       document.body.dataset.state = 'title';
     }
 
+    if (typeof window !== 'undefined' && window.location.hash.includes('ghost=')) {
+      const m = window.location.hash.match(/ghost=([^&]+)/);
+      if (m?.[1]) engine.importGhostCode(decodeURIComponent(m[1]));
+    }
+
     return () => {
       engine.dispose();
       engineRef.current = null;
     };
   }, [handleOpenGarage, handleOpenMap, handleTogglePause]);
 
-  // Live URL hash build-code import (#build=SL1:...) without requiring a full page reload
+  // Live URL hash build-code (#build=SL1:...) and ghost challenge (#ghost=G1:...) imports
   useEffect(() => {
     const onHashChange = () => {
-      if (typeof window !== 'undefined' && window.location.hash.includes('build=')) {
+      if (typeof window === 'undefined') return;
+      if (window.location.hash.includes('build=')) {
         handleImportBuildCode(window.location.hash);
+      }
+      if (window.location.hash.includes('ghost=')) {
+        const m = window.location.hash.match(/ghost=([^&]+)/);
+        if (m?.[1]) engineRef.current?.importGhostCode(decodeURIComponent(m[1]));
       }
     };
     window.addEventListener('hashchange', onHashChange);
@@ -266,7 +284,7 @@ function StreetlineShell() {
       )}
 
       {/* Active Gameplay HUD */}
-      {phase === 'playing' && hud && world && (
+      {phase === 'playing' && hud && world && !hud.photoModeActive && (
         <Hud
           hud={hud}
           world={world}
@@ -286,7 +304,38 @@ function StreetlineShell() {
           onResetCar={() => engineRef.current?.resetPlayerVehicle()}
           onOpenGarage={handleOpenGarage}
           onTouchInput={(patch) => engineRef.current?.setTouchInput(patch)}
+          onReplayTogglePause={() => engineRef.current?.setReplayPaused(!(hud.replayPaused ?? false))}
+          onReplaySpeed={(speed) => engineRef.current?.setReplaySpeed(speed)}
+          onReplayScrub={(norm) => engineRef.current?.scrubReplay(norm)}
+          onReplayExit={() => engineRef.current?.exitReplay()}
         />
+      )}
+
+      {/* Interactive Photo Mode Overlay */}
+      {phase === 'playing' && hud?.photoModeActive && (
+        <Suspense fallback={null}>
+          <PhotoModeOverlay
+            fov={photoState.fov}
+            tiltDeg={photoState.tiltDeg}
+            exposureBias={photoState.exposureBias}
+            vignette={photoState.vignette}
+            letterbox={photoState.letterbox}
+            timeOfDay={hud.timeOfDay}
+            weather={hud.weatherPreset ?? 'clear'}
+            onOrbit={(dx, dy) => engineRef.current?.orbitPhotoMode(dx, dy)}
+            onZoom={(d) => engineRef.current?.zoomPhotoMode(d)}
+            onPatch={(patch) => {
+              setPhotoState((prev) => ({ ...prev, ...patch }));
+              engineRef.current?.patchPhotoMode(patch);
+            }}
+            onTimeOfDay={(tod) => engineRef.current?.setTimeOfDay(tod)}
+            onWeather={(w) => engineRef.current?.setWeather(w)}
+            onCapture={() => {
+              handleCapturePhoto();
+            }}
+            onExit={() => engineRef.current?.exitPhotoMode()}
+          />
+        </Suspense>
       )}
 
       {/* Garage Studio Turntable */}
@@ -316,6 +365,7 @@ function StreetlineShell() {
               applySave(fresh, true);
             }}
             onGamepadBindingsChange={(bindings) => engineRef.current?.setGamepadBindings(bindings)}
+            onImportGhostCode={(code) => engineRef.current?.importGhostCode(code) ?? false}
             onClose={() => {
               const next: GamePhase = hud?.mode === 'freeRoam' ? 'playing' : 'playing';
               engineRef.current?.setPhase(next);
@@ -345,6 +395,27 @@ function StreetlineShell() {
             engineRef.current?.setPhase('title');
             setPhase('title');
           }}
+          onEnterPhotoMode={() => {
+            engineRef.current?.setPhase('playing');
+            engineRef.current?.enterPhotoMode();
+            const st = engineRef.current?.getPhotoModeState();
+            if (st) {
+              setPhotoState({
+                fov: st.fov,
+                tiltDeg: st.tiltDeg,
+                exposureBias: st.exposureBias,
+                vignette: st.vignette,
+                letterbox: st.letterbox,
+              });
+            }
+            setPhase('playing');
+          }}
+          onEnterReplay={() => {
+            engineRef.current?.setPhase('playing');
+            engineRef.current?.enterReplay();
+            setPhase('playing');
+          }}
+          replayAvailable={(hud?.replayDuration ?? 0) > 0.5}
           onCapturePhoto={handleCapturePhoto}
           isRecording={isRecording}
           recordingSupported={recordingSupported}

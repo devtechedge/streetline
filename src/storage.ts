@@ -79,6 +79,9 @@ const saveSchema = z.object({
   grandStage: z.number().min(0).max(2).optional(),
   contractsDayKey: z.number().optional(),
   rivalStats: z.record(z.string(), z.object({ wins: z.number().nonnegative(), losses: z.number().nonnegative() })).optional(),
+  bestActivityStars: z.record(z.string(), z.number().min(0).max(3)).optional(),
+  extractedHotRides: z.array(z.string()).optional(),
+  copRankXp: z.number().nonnegative().optional(),
   speedPassXp: z.number().nonnegative(),
   speedPassTier: z.number().min(1).max(30),
   claimedPassTiers: z.array(z.number()),
@@ -100,7 +103,8 @@ const saveSchema = z.object({
     musicVolume: z.number().min(0).max(1),
     muted: z.boolean(),
     radioStation: z.enum(['synth', 'phonk', 'breakbeat', 'off']).optional(),
-    cameraMode: z.enum(['chaseNear', 'chaseFar', 'hood', 'cinematicDrift', 'garageOrbit']),
+    weather: z.enum(['clear', 'overcast', 'rain', 'storm', 'auto']).optional(),
+    cameraMode: z.enum(['chaseNear', 'chaseFar', 'hood', 'bumper', 'cinematicDrift', 'garageOrbit']),
     cloakedTags: z.boolean(),
     timeOfDay: z.enum(['day', 'sunset', 'night', 'blackout']),
     shakeIntensity: z.number().min(0).max(1).optional(),
@@ -109,6 +113,7 @@ const saveSchema = z.object({
     bloomEnabled: z.boolean().optional(),
     shadowQuality: z.enum(['1024', '2048']).optional(),
     minimalHud: z.boolean().optional(),
+    touchSensitivity: z.number().min(0.5).max(1.5).optional(),
   }),
 });
 

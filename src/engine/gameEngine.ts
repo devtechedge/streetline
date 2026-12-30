@@ -18,6 +18,7 @@ import {
   TrafficCar,
   VehicleCustomization,
   VehicleState,
+  WeatherPreset,
 } from '../core/types';
 import {
   computeEffectiveStats,
@@ -28,6 +29,7 @@ import { GamepadBindings } from '../core/gamepad';
 import {
   FIXED_DT,
   MAX_FRAME_DT,
+  computeSlipstreamBoost,
   createVehicleState,
   resetVehicleToSafe,
   resolveVehicleToVehicleCollision,
@@ -53,6 +55,8 @@ import {
 } from '../core/pursuitTech';
 import { addBurstCharge } from '../core/nitrous';
 import {
+  addCopRankXp,
+  addExtractedHotRide,
   addSpeedPassXp,
   advanceCalendarDay,
   bankSessionCash,
@@ -60,11 +64,29 @@ import {
   forfeitSessionCash,
   heatMultiplier,
   incrementContract,
+  recordActivityStars,
   recordRivalOutcome,
   rotateContractsIfNeeded,
   settleSideBet,
 } from '../core/economy';
-import { BayshoreWorld, createBayshoreWorld, getDistrictAt, queryGroundHeight } from '../core/world';
+import {
+  BayshoreWorld,
+  computeActivityStars,
+  createBayshoreWorld,
+  getDistrictAt,
+  queryGroundHeight,
+} from '../core/world';
+import { WeatherState, createWeatherState, setWeatherPreset, stepWeather } from '../core/weather';
+import {
+  REPLAY_MAX_ACTORS,
+  ReplayBuffer,
+  clearReplayBuffer,
+  createReplayBuffer,
+  getReplayDuration,
+  sampleReplayAt,
+  stepReplayRecorder,
+} from '../core/replay';
+import { PhotoModeController } from './photoMode';
 import { StreetRaceState, createStreetRace, getStreetRaceHud, stepStreetRace } from '../core/modes/streetRace';
 import { TakeoverState, awardTakeoverPoints, createTakeover, getTakeoverHud, stepTakeover } from '../core/modes/takeover';
 import { DragRaceState, createDragRace, getDragRaceHud, stepDragRace } from '../core/modes/dragRace';
@@ -167,6 +189,20 @@ export class StreetlineGameEngine {
   private lastTelegraphChirpTime = -10;
   private activeTelegraphs: Array<{ x: number; z: number; color: string }> = [];
   private chopperSweepPos = { x: 0, z: 0 };
+  private readonly weather: WeatherState;
+  private readonly photoMode = new PhotoModeController();
+  private readonly replayBuf: ReplayBuffer = createReplayBuffer();
+  private readonly replaySample = createReplayBuffer().frames[0];
+  private replayActive = false;
+  private replayPaused = false;
+  private replaySpeed = 1.0;
+  private replayProgress = 0;
+  private radioToast: string | null = null;
+  private radioToastTimer = 0;
+  private slipstreamActive = false;
+  private wrongWay = false;
+  private lastGhostCode: string | null = null;
+  private savedPlayerBeforeReplay: { x: number; y: number; z: number; heading: number; pitch: number; roll: number } | null = null;
 
   constructor(container: HTMLElement, initialSave: SaveDataV1, callbacks: EngineCallbacks) {
     this.save = initialSave;
@@ -177,9 +213,11 @@ export class StreetlineGameEngine {
       this.emitHud();
     });
     this.renderer.setTimeOfDay(initialSave.settings.timeOfDay);
+    this.weather = createWeatherState(initialSave.settings.weather ?? 'clear');
 
     this.city = buildBayshoreCity(this.world, this.renderer.maxAnisotropy);
     this.city.setTimeOfDay(initialSave.settings.timeOfDay);
+    this.city.setWeatherWetness(this.weather.wetness);
     this.renderer.scene.add(this.city.group);
 
     this.hazardPool = new HazardPoolManager(
@@ -309,6 +347,7 @@ export class StreetlineGameEngine {
   public updateSave(nextSave: SaveDataV1, rebuildPlayerMesh = false): void {
     const vehicleChanged = nextSave.selectedVehicleId !== this.save.selectedVehicleId;
     const todChanged = nextSave.settings.timeOfDay !== this.save.settings.timeOfDay;
+    const weatherChanged = (nextSave.settings.weather ?? 'clear') !== (this.save.settings.weather ?? 'clear');
     this.save = nextSave;
     this.audio.setVolumes(
       nextSave.settings.masterVolume,
@@ -326,6 +365,10 @@ export class StreetlineGameEngine {
     if (todChanged && !(this.lockdown && this.phase === 'playing')) {
       this.renderer.setTimeOfDay(nextSave.settings.timeOfDay);
       this.city.setTimeOfDay(nextSave.settings.timeOfDay);
+    }
+    if (weatherChanged) {
+      setWeatherPreset(this.weather, nextSave.settings.weather ?? 'clear', this.photoMode.active);
+      this.city.setWeatherWetness(this.weather.wetness);
     }
     if (vehicleChanged || rebuildPlayerMesh) {
       this.rebuildPlayerVehicleMesh();
@@ -355,7 +398,7 @@ export class StreetlineGameEngine {
   }
 
   public cycleCamera(): void {
-    const order: CameraMode[] = ['chaseNear', 'chaseFar', 'hood', 'cinematicDrift'];
+    const order: CameraMode[] = ['chaseNear', 'chaseFar', 'hood', 'bumper', 'cinematicDrift'];
     const idx = order.indexOf(this.save.settings.cameraMode);
     this.save.settings.cameraMode = order[(idx + 1) % order.length];
     this.audio.setCabinMuffled(this.save.settings.cameraMode === 'hood');
@@ -366,9 +409,111 @@ export class StreetlineGameEngine {
   public cycleRadioStation(): void {
     const next = this.audio.cycleRadioStation();
     this.save.settings.radioStation = next;
-    this.pushPopup('RADIO', RADIO_STATION_LABELS[next], '#00f0ff');
+    this.radioToast = `RADIO · ${RADIO_STATION_LABELS[next]}`;
+    this.radioToastTimer = 2.4;
     this.callbacks.onSaveChanged({ ...this.save });
     this.emitHud();
+  }
+
+  public setWeather(preset: WeatherPreset): void {
+    this.save.settings.weather = preset;
+    setWeatherPreset(this.weather, preset, this.photoMode.active);
+    this.city.setWeatherWetness(this.weather.wetness);
+    this.callbacks.onSaveChanged({ ...this.save });
+    this.emitHud();
+  }
+
+  public enterPhotoMode(): void {
+    this.photoMode.enter(this.player.heading);
+    this.emitHud();
+  }
+
+  public exitPhotoMode(): void {
+    this.photoMode.exit();
+    this.renderer.setPhotoExposureBias(0);
+    this.renderer.snapCameraToNext();
+    this.emitHud();
+  }
+
+  public orbitPhotoMode(deltaYaw: number, deltaPitch: number): void {
+    this.photoMode.orbit(deltaYaw, deltaPitch);
+  }
+
+  public zoomPhotoMode(delta: number): void {
+    this.photoMode.zoom(delta);
+  }
+
+  public patchPhotoMode(patch: {
+    fov?: number;
+    tiltDeg?: number;
+    exposureBias?: number;
+    vignette?: boolean;
+    letterbox?: boolean;
+  }): void {
+    this.photoMode.updatePose(patch);
+    if (patch.exposureBias !== undefined) {
+      this.renderer.setPhotoExposureBias(patch.exposureBias);
+    }
+    this.emitHud();
+  }
+
+  public getPhotoModeState() {
+    return this.photoMode.getState();
+  }
+
+  public enterReplay(): void {
+    if (this.replayBuf.count < 10) return;
+    this.replayActive = true;
+    this.replayPaused = false;
+    this.replaySpeed = 1.0;
+    this.replayProgress = 0;
+    this.savedPlayerBeforeReplay = {
+      x: this.player.x,
+      y: this.player.y,
+      z: this.player.z,
+      heading: this.player.heading,
+      pitch: this.player.pitch,
+      roll: this.player.roll,
+    };
+    this.emitHud();
+  }
+
+  public exitReplay(): void {
+    this.replayActive = false;
+    if (this.savedPlayerBeforeReplay) {
+      Object.assign(this.player, this.savedPlayerBeforeReplay);
+      this.savedPlayerBeforeReplay = null;
+    }
+    this.renderer.snapCameraToNext();
+    this.emitHud();
+  }
+
+  public setReplayPaused(paused: boolean): void {
+    this.replayPaused = paused;
+    this.emitHud();
+  }
+
+  public setReplaySpeed(speed: number): void {
+    this.replaySpeed = Math.max(0.25, Math.min(2, speed));
+    this.emitHud();
+  }
+
+  public scrubReplay(norm: number): void {
+    this.replayProgress = Math.max(0, Math.min(1, norm));
+    this.emitHud();
+  }
+
+  public importGhostCode(code: string): boolean {
+    const trimmed = code.trim();
+    if (!trimmed.startsWith('G1:')) return false;
+    const key = this.streetRace?.course.id ?? this.dragRace?.course.id ?? this.driftPro?.course.id ?? 'street_circuit';
+    this.save.bestGhosts = { ...(this.save.bestGhosts ?? {}), [key]: trimmed };
+    this.lastGhostCode = trimmed;
+    this.initGhostForEvent(key);
+    this.callbacks.onSaveChanged({ ...this.save });
+    this.pushPopup('GHOST IMPORTED', key.replace(/_/g, ' ').toUpperCase(), '#00f0ff');
+    this.emitHud();
+    return true;
   }
 
   public toggleCloakedTags(): void {
@@ -516,6 +661,8 @@ export class StreetlineGameEngine {
     } = {}
   ): void {
     this.clearModeActors();
+    clearReplayBuffer(this.replayBuf);
+    this.replayActive = false;
     this.mode = mode;
     this.techSlots = createPursuitTechSlots();
     this.player.hp = this.player.maxHp;
@@ -762,6 +909,19 @@ export class StreetlineGameEngine {
     this.activeIsGrand = false;
     this.lastResult = summary;
     this.callbacks.onSaveChanged({ ...this.save });
+    if (summary.won) {
+      this.audio.playFinishAirhorn();
+      if (summary.mode === 'hotPursuit' && this.save.hotPursuitRole === 'cop') {
+        addCopRankXp(this.save, 160);
+      }
+      if (summary.mode === 'lockdown' && this.lockdown?.carriedHotRide) {
+        addExtractedHotRide(this.save, this.lockdown.carriedHotRide);
+      }
+    }
+    const ghostKey = this.streetRace?.course.id ?? this.dragRace?.course.id ?? this.driftPro?.course.id;
+    if (ghostKey && this.save.bestGhosts?.[ghostKey]) {
+      this.lastGhostCode = this.save.bestGhosts[ghostKey];
+    }
     this.setPhase('result');
     this.callbacks.onResult(summary);
   }
@@ -769,10 +929,50 @@ export class StreetlineGameEngine {
   private stepSimulation(dt: number): void {
     this.simTime += dt;
 
+    // Transient radio toast countdown
+    if (this.radioToastTimer > 0) {
+      this.radioToastTimer = Math.max(0, this.radioToastTimer - dt);
+      if (this.radioToastTimer <= 0) this.radioToast = null;
+    }
+
+    // Dynamic weather state machine + thunder audio
+    const wEv = stepWeather(this.weather, dt, {
+      allowLightning: !this.photoMode.active,
+      reducedFlash: this.save.settings.colorblindSafe,
+    });
+    if (wEv.thunderTriggered && this.phase === 'playing') {
+      this.audio.playThunderclap(0.85);
+    }
+
     // Popups lifetime update
     for (let i = this.popups.length - 1; i >= 0; i--) {
       this.popups[i].age += dt;
       if (this.popups[i].age >= this.popups[i].ttl) this.popups.splice(i, 1);
+    }
+
+    // Replay playback freezes simulation cleanly
+    if (this.replayActive) {
+      if (!this.replayPaused) {
+        const dur = Math.max(0.5, getReplayDuration(this.replayBuf));
+        this.replayProgress = (this.replayProgress + (dt * this.replaySpeed) / dur) % 1;
+      }
+      if (sampleReplayAt(this.replayBuf, this.replayProgress, this.replaySample)) {
+        const p = this.replaySample.player;
+        this.player.x = p.x;
+        this.player.y = p.y;
+        this.player.z = p.z;
+        this.player.heading = p.heading;
+        this.player.pitch = p.pitch;
+        this.player.roll = p.roll;
+        this.player.steerAngle = p.steer;
+        this.player.speed = p.speed;
+        this.player.drifting = p.drifting;
+      }
+      return;
+    }
+
+    if (this.photoMode.active) {
+      return;
     }
 
     // Ambient traffic runs on title + playing (reactive panic swerving + synchronized traffic signals)
@@ -802,7 +1002,19 @@ export class StreetlineGameEngine {
     const driftPro = cust.upgrades.tires === 'driftPro';
     const txMode = this.save.settings.transmissionMode ?? 'auto';
 
-    // Step player vehicle physics (progressive slip curve + district surface + manual transmission)
+    // Aerodynamic slipstream drafting check behind nearby racers & traffic
+    const draftTargets: Array<{ x: number; z: number; heading: number; speed: number }> = [];
+    for (let i = 0; i < this.traffic.length; i++) draftTargets.push(this.traffic[i]);
+    if (this.streetRace) {
+      for (const r of this.streetRace.racers) draftTargets.push(r.vehicle);
+    }
+    const slipstreamBoost = computeSlipstreamBoost(this.player, draftTargets);
+    this.slipstreamActive = slipstreamBoost > 0.15;
+    if (this.slipstreamActive) {
+      addBurstCharge(this.player.nitrous, dt * 14 * slipstreamBoost, 'draft');
+    }
+
+    // Step player vehicle physics (progressive slip curve + district surface + dynamic weather + slipstream)
     const physEv = stepVehiclePhysics(
       this.player,
       spec,
@@ -813,9 +1025,63 @@ export class StreetlineGameEngine {
       driftPro,
       true,
       txMode,
-      cust.upgrades.tires
+      cust.upgrades.tires,
+      {
+        gripMultiplier: this.weather.gripMultiplier,
+        aquaplaneDrag: this.weather.aquaplaneDrag,
+        slipstreamBoost,
+      }
     );
     this.lastSkidIntensity = physEv.skidIntensity ?? 0;
+
+    // Record 20 Hz rolling replay frame (zero allocation)
+    stepReplayRecorder(this.replayBuf, dt, (slot) => {
+      slot.player.active = true;
+      slot.player.kind = 0;
+      slot.player.x = this.player.x;
+      slot.player.y = this.player.y;
+      slot.player.z = this.player.z;
+      slot.player.heading = this.player.heading;
+      slot.player.pitch = this.player.pitch;
+      slot.player.roll = this.player.roll;
+      slot.player.steer = this.player.steerAngle;
+      slot.player.speed = this.player.speed;
+      slot.player.drifting = this.player.drifting;
+      slot.player.braking = input.brake > 0.15;
+      slot.player.boostTier = this.player.nitrous.burstActiveTier;
+      slot.player.hpRatio = this.player.hp / Math.max(1, this.player.maxHp);
+      let aiIdx = 0;
+      const racers = this.streetRace?.racers ?? this.hotPursuit?.racers ?? [];
+      for (const r of racers) {
+        if (aiIdx >= REPLAY_MAX_ACTORS) break;
+        const a = slot.actors[aiIdx++];
+        a.active = true;
+        a.kind = 1;
+        a.x = r.vehicle.x;
+        a.y = r.vehicle.y;
+        a.z = r.vehicle.z;
+        a.heading = r.vehicle.heading;
+        a.speed = r.vehicle.speed;
+      }
+    });
+
+    // Wrong-way check in active circuit/sprint races
+    this.wrongWay = false;
+    if (this.streetRace && this.streetRace.countdownTimer <= 0 && Math.abs(this.player.speed) > 10) {
+      const wps = this.streetRace.course.waypoints;
+      const targetWp = wps[this.streetRace.playerWaypoint % wps.length];
+      if (targetWp) {
+        const dx = targetWp.x - this.player.x;
+        const dz = targetWp.z - this.player.z;
+        const len = Math.hypot(dx, dz);
+        if (len > 15) {
+          const fx = -Math.sin(this.player.heading);
+          const fz = -Math.cos(this.player.heading);
+          const dot = (dx * fx + dz * fz) / len;
+          this.wrongWay = dot < -0.5;
+        }
+      }
+    }
 
     if (physEv.shiftedGear) {
       this.audio.playShiftClunk();
@@ -1192,6 +1458,7 @@ export class StreetlineGameEngine {
         car.nearMissCooldown = 2.5;
         addBurstCharge(this.player.nitrous, 34, 'nearMiss', burstMult);
         this.pushPopup('NEAR MISS', '+BURST', '#f5d000');
+        this.audio.playPassByWhoosh(Math.min(1, Math.abs(this.player.speed) / 70));
         incrementContract(this.save, 'nearMisses', 1);
       }
     }
@@ -1250,11 +1517,20 @@ export class StreetlineGameEngine {
         const last = this.lastSpeedTrapHit[act.id] ?? 0;
         if (this.simTime - last > 8) {
           this.lastSpeedTrapHit[act.id] = this.simTime;
-          const mph = Math.round(Math.abs(this.player.speed) * 2.237);
-          const cash = mph * 12;
+          const speedMps = Math.abs(this.player.speed);
+          const mph = Math.round(speedMps * 2.237);
+          const stars = computeActivityStars(act, speedMps);
+          const isNewPb = stars > 0 && recordActivityStars(this.save, act.id, stars);
+          const cash = mph * (12 + stars * 6);
           this.save.unbankedCash += cash;
-          this.pushPopup('SPEED TRAP', `${mph} MPH · +$${cash}`, '#ff5f00');
-          this.audio.playBeep(920, 0.12);
+          const starStr = stars > 0 ? ` ${'★'.repeat(stars)}` : '';
+          this.pushPopup(
+            isNewPb ? `NEW PB${starStr}` : `SPEED TRAP${starStr}`,
+            `${mph} MPH · +$${cash}`,
+            stars === 3 ? '#00f0ff' : '#ff5f00'
+          );
+          this.audio.playBeep(stars === 3 ? 1120 : 920, 0.14);
+          if (isNewPb) this.callbacks.onSaveChanged({ ...this.save });
         }
       }
     }
@@ -1476,6 +1752,9 @@ export class StreetlineGameEngine {
       }
     }
 
+    this.city.setWeatherWetness(this.weather.wetness);
+    this.renderer.applyWeatherAtmosphere(this.weather.fogMultiplier, this.weather.lightningFlash);
+
     this.vfx.step(
       dt,
       this.player.x,
@@ -1492,7 +1771,11 @@ export class StreetlineGameEngine {
       this.player.surfaceKind ?? 'tarmac',
       this.player.speed,
       (x, z) => queryGroundHeight(this.world, x, z).y,
-      this.player.underCover
+      this.player.underCover,
+      this.weather.rainDensity,
+      this.weather.wetness,
+      this.weather.windX,
+      this.weather.windZ
     );
 
     // Post-FX context (radial speed blur, burst chromatic aberration, danger tension vignette)
@@ -1501,23 +1784,29 @@ export class StreetlineGameEngine {
     const dangerTension = this.phase === 'playing' ? Math.max(lowHpTension, pursuitTension) : 0;
     this.renderer.setPostFxContext(Math.abs(this.player.speed), this.player.nitrous.burstActiveTimer > 0, dangerTension);
 
-    // Camera choreography with velocity-aligned drift look-ahead
-    const activeSpec = getVehicleSpec(this.save.selectedVehicleId);
-    this.renderer.updateCamera(
-      this.save.settings.cameraMode,
-      this.player.x,
-      this.player.y,
-      this.player.z,
-      this.player.heading,
-      this.player.speed,
-      this.player.nitrous.burstActiveTimer > 0,
-      this.phase === 'title',
-      this.phase === 'garage',
-      dt,
-      { length: activeSpec.length, width: activeSpec.width, height: activeSpec.height },
-      this.player.vx,
-      this.player.vz
-    );
+    // Camera choreography: Photo Mode free orbit vs driving 5-cam + KeyB look-back
+    if (this.photoMode.active) {
+      this.photoMode.applyCamera(this.renderer.camera, this.player.x, this.player.y, this.player.z);
+    } else {
+      const activeSpec = getVehicleSpec(this.save.selectedVehicleId);
+      const lookBack = this.phase === 'playing' && !this.replayActive && this.input.isLookBackHeld();
+      this.renderer.updateCamera(
+        this.save.settings.cameraMode,
+        this.player.x,
+        this.player.y,
+        this.player.z,
+        this.player.heading,
+        this.player.speed,
+        this.player.nitrous.burstActiveTimer > 0,
+        this.phase === 'title',
+        this.phase === 'garage',
+        dt,
+        { length: activeSpec.length, width: activeSpec.width, height: activeSpec.height },
+        this.player.vx,
+        this.player.vz,
+        lookBack
+      );
+    }
   }
 
   private getFrontWheels(bundle: VehicleMeshBundle): Set<THREE.Object3D> {
@@ -1633,6 +1922,22 @@ export class StreetlineGameEngine {
       streetRace: this.streetRace,
       lockdown: this.lockdown,
       contextLost: this.renderer.isContextLost(),
+      weatherActive: this.weather.active,
+      weatherPreset: this.weather.preset,
+      rainDensity: this.weather.rainDensity,
+      wetness: this.weather.wetness,
+      radioStation: this.audio.getRadioStation(),
+      radioToast: this.radioToast,
+      wrongWay: this.wrongWay,
+      slipstreamActive: this.slipstreamActive,
+      lookBack: this.phase === 'playing' && this.input.isLookBackHeld(),
+      photoModeActive: this.photoMode.active,
+      replayActive: this.replayActive,
+      replayPaused: this.replayPaused,
+      replaySpeed: this.replaySpeed,
+      replayProgress: this.replayProgress,
+      replayDuration: getReplayDuration(this.replayBuf),
+      lastGhostCode: this.lastGhostCode,
     });
     this.callbacks.onHudUpdate(snapshot);
   }

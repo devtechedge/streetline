@@ -18,7 +18,10 @@ export type GameModeId =
 
 export type TimeOfDay = 'day' | 'sunset' | 'night' | 'blackout';
 
-export type CameraMode = 'chaseNear' | 'chaseFar' | 'hood' | 'cinematicDrift' | 'garageOrbit';
+export type ActiveWeather = 'clear' | 'overcast' | 'rain' | 'storm';
+export type WeatherPreset = ActiveWeather | 'auto';
+
+export type CameraMode = 'chaseNear' | 'chaseFar' | 'hood' | 'bumper' | 'cinematicDrift' | 'garageOrbit';
 
 export type GraphicsQuality = 'auto' | 'low' | 'medium' | 'high';
 
@@ -547,6 +550,17 @@ export interface ContractDef {
   rewardCash: number;
   rewardXp: number;
   claimed: boolean;
+  claimable?: boolean;
+}
+
+export interface PhotoModeState {
+  active: boolean;
+  fov: number;
+  tiltDeg: number;
+  exposureBias: number;
+  vignette: boolean;
+  letterbox: boolean;
+  hideUi: boolean;
 }
 
 export interface GameSettings {
@@ -560,6 +574,7 @@ export interface GameSettings {
   musicVolume: number;
   muted: boolean;
   radioStation?: RadioStationId;
+  weather?: WeatherPreset;
   cameraMode: CameraMode;
   cloakedTags: boolean;
   timeOfDay: TimeOfDay;
@@ -569,6 +584,7 @@ export interface GameSettings {
   bloomEnabled: boolean;
   shadowQuality?: '1024' | '2048';
   minimalHud: boolean;
+  touchSensitivity?: number; // 0.5..1.5
 }
 
 export interface SaveDataV1 {
@@ -584,6 +600,9 @@ export interface SaveDataV1 {
   grandStage?: number;   // 0..2 during Week 4 The Grand
   contractsDayKey?: number;
   rivalStats?: Record<string, RivalStatRecord>;
+  bestActivityStars?: Record<string, number>; // activityId -> 1..3 stars
+  extractedHotRides?: string[];
+  copRankXp?: number;
   speedPassXp: number;
   speedPassTier: number; // 1..30
   claimedPassTiers: number[];
@@ -657,4 +676,23 @@ export interface HudSnapshot {
   tier: VehicleTier;
   vehicleName: string;
   isBike: boolean;
+  weatherActive?: ActiveWeather;
+  weatherPreset?: WeatherPreset;
+  rainDensity?: number;
+  wetness?: number;
+  radioStation?: RadioStationId;
+  radioToast?: string | null;
+  wrongWay?: boolean;
+  slipstreamActive?: boolean;
+  splitDeltaSec?: number | null;
+  lookBack?: boolean;
+  copRank?: number;
+  touchSensitivity?: number;
+  photoModeActive?: boolean;
+  replayActive?: boolean;
+  replayPaused?: boolean;
+  replaySpeed?: number;
+  replayProgress?: number;
+  replayDuration?: number;
+  lastGhostCode?: string | null;
 }

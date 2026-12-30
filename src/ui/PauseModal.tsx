@@ -12,6 +12,9 @@ interface PauseModalProps {
   onMap: () => void;
   onTitle: () => void;
   onCapturePhoto?: () => boolean;
+  onEnterPhotoMode?: () => void;
+  onEnterReplay?: () => void;
+  replayAvailable?: boolean;
   isRecording?: boolean;
   recordingSupported?: boolean;
   onToggleRecord?: () => void;
@@ -24,6 +27,9 @@ export function PauseModal({
   onMap,
   onTitle,
   onCapturePhoto,
+  onEnterPhotoMode,
+  onEnterReplay,
+  replayAvailable = false,
   isRecording = false,
   recordingSupported = false,
   onToggleRecord,
@@ -77,6 +83,35 @@ export function PauseModal({
               </span>
             </button>
           </div>
+          {(onEnterPhotoMode || onEnterReplay) && (
+            <div className="grid grid-cols-2 gap-2.5">
+              {onEnterPhotoMode && (
+                <button
+                  type="button"
+                  data-testid="open-photo-mode"
+                  onClick={onEnterPhotoMode}
+                  className="bg-[#151a24] hover:bg-[#1e2636] text-white font-display text-[11px] uppercase py-2 border border-[#00f0ff]/45 cursor-pointer inline-flex items-center justify-center gap-1.5"
+                >
+                  <Camera className="w-3.5 h-3.5 text-[#00f0ff]" /> Photo Mode
+                </button>
+              )}
+              {onEnterReplay && (
+                <button
+                  type="button"
+                  data-testid="open-replay"
+                  disabled={!replayAvailable}
+                  onClick={onEnterReplay}
+                  className={`font-display text-[11px] uppercase py-2 border inline-flex items-center justify-center gap-1.5 ${
+                    replayAvailable
+                      ? 'bg-[#151a24] hover:bg-[#1e2636] text-white border-[#f5d000]/45 cursor-pointer'
+                      : 'bg-[#151a24]/50 text-slate-500 border-white/10 cursor-not-allowed'
+                  }`}
+                >
+                  <Play className="w-3.5 h-3.5 text-[#f5d000]" /> Action Replay
+                </button>
+              )}
+            </div>
+          )}
           {(onCapturePhoto || onToggleRecord) && (
             <div className="grid grid-cols-2 gap-2.5">
               {onCapturePhoto && (

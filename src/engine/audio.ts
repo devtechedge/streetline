@@ -1036,6 +1036,61 @@ export class ProceduralAudioEngine {
     }
   }
 
+  public playRadioDispatchBeep(): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const freqs = [1480, 1180];
+    freqs.forEach((hz, i) => {
+      if (!this.ctx || !this.sfxGain) return;
+      const o = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      o.type = 'square';
+      o.frequency.value = hz;
+      const t0 = now + i * 0.065;
+      g.gain.setValueAtTime(0.055, t0);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.055);
+      o.connect(g);
+      g.connect(this.sfxGain);
+      o.start(t0);
+      o.stop(t0 + 0.06);
+    });
+  }
+
+  public playCarHorn(): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    [349, 440].forEach((hz) => {
+      if (!this.ctx || !this.sfxGain) return;
+      const o = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      o.type = 'sawtooth';
+      o.frequency.value = hz;
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 1250;
+      g.gain.setValueAtTime(0.045, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+      o.connect(lp);
+      lp.connect(g);
+      g.connect(this.sfxGain);
+      o.start(now);
+      o.stop(now + 0.3);
+    });
+  }
+
+  public setAcousticZone(zone: 'open' | 'canyon' | 'tunnel'): void {
+    if (!this.ctx || !this.reverbWet) return;
+    const target = zone === 'tunnel' ? 0.62 : zone === 'canyon' ? 0.24 : 0.06;
+    this.reverbWet.gain.setTargetAtTime(target, this.ctx.currentTime, 0.22);
+  }
+
+  public getAudioEnergy(simTime: number): number {
+    if (this.muted || this.radioStation === 'off') return 0;
+    const bpm = this.radioStation === 'phonk' ? 128 : this.radioStation === 'breakbeat' ? 142 : 112;
+    const phase = (simTime * (bpm / 60)) % 1;
+    return Math.max(0, Math.pow(1 - phase, 2.8)) * Math.max(0.2, this.musicVol);
+  }
+
   public dispose(): void {
     if (this.musicTimer !== null) {
       window.clearTimeout(this.musicTimer);

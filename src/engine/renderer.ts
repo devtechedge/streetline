@@ -198,6 +198,7 @@ export class StreetlineRenderer {
   private postSpeedTarget = 0;
   private postBurstTarget = 0;
   private postDangerTarget = 0;
+  private postRainLensTarget = 0;
   private readonly _lightForward = new THREE.Vector3();
   private readonly _lightRight = new THREE.Vector3();
   private readonly _lightUp = new THREE.Vector3();
@@ -446,6 +447,9 @@ export class StreetlineRenderer {
           uSpeedFactor: { value: 0.0 },
           uBurstAberration: { value: 0.0 },
           uDangerTension: { value: 0.0 },
+          uRainLens: { value: 0.0 },
+          uTime: { value: 0.0 },
+          uRes: { value: new THREE.Vector2(1280, 720) },
         },
         vertexShader: `
           varying vec2 vUv;
@@ -461,33 +465,59 @@ export class StreetlineRenderer {
           uniform float uSpeedFactor;
           uniform float uBurstAberration;
           uniform float uDangerTension;
+          uniform float uRainLens;
+          uniform float uTime;
+          uniform vec2 uRes;
           varying vec2 vUv;
+          float lensHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
           void main() {
-            vec2 dir = vUv - 0.5;
+            vec2 sampleUv = vUv;
+            // Subtle raindrop-on-lens screen refraction streaked by vehicle speed
+            if (uRainLens > 0.04) {
+              vec2 rGrid = sampleUv * vec2(18.0, 10.0);
+              rGrid.y += uTime * (1.2 + uSpeedFactor * 2.2);
+              vec2 cell = floor(rGrid);
+              vec2 f = fract(rGrid) - 0.5;
+              float seed = lensHash(cell);
+              if (seed > 0.80) {
+                float dDrop = length(f * vec2(1.0, 0.72));
+                float dropMask = smoothstep(0.24, 0.04, dDrop);
+                sampleUv += f * dropMask * 0.012 * uRainLens;
+              }
+            }
+
+            vec2 dir = sampleUv - 0.5;
             float dist = length(dir);
             float ca = (uBurstAberration * 0.0065 + uSpeedFactor * 0.0018) * dist;
 
             vec3 col;
             if (ca > 0.00025) {
-              vec2 rUv = vUv - dir * ca;
-              vec2 bUv = vUv + dir * ca;
+              vec2 rUv = sampleUv - dir * ca;
+              vec2 bUv = sampleUv + dir * ca;
               col.r = texture2D(tDiffuse, rUv).r;
-              col.g = texture2D(tDiffuse, vUv).g;
+              col.g = texture2D(tDiffuse, sampleUv).g;
               col.b = texture2D(tDiffuse, bUv).b;
             } else {
-              col = texture2D(tDiffuse, vUv).rgb;
+              col = texture2D(tDiffuse, sampleUv).rgb;
             }
+
+            // Lightweight horizontal anamorphic streak flare on very bright highlights (headlights/cop bars)
+            vec2 texel = 1.0 / max(vec2(320.0, 200.0), uRes);
+            vec3 h1 = texture2D(tDiffuse, sampleUv + vec2(texel.x * 14.0, 0.0)).rgb;
+            vec3 h2 = texture2D(tDiffuse, sampleUv - vec2(texel.x * 14.0, 0.0)).rgb;
+            float b1 = max(0.0, dot(h1, vec3(0.299, 0.587, 0.114)) - 0.92);
+            float b2 = max(0.0, dot(h2, vec3(0.299, 0.587, 0.114)) - 0.92);
+            col += vec3(0.32, 0.65, 1.0) * (b1 + b2) * 0.22;
 
             // Subtle velocity radial edge streak blur at high speeds
             if (uSpeedFactor > 0.35 && dist > 0.24) {
               float blurAmt = (uSpeedFactor - 0.35) * 0.0055 * (dist - 0.24);
-              vec3 rad = texture2D(tDiffuse, vUv - dir * blurAmt).rgb * 0.5
-                       + texture2D(tDiffuse, vUv - dir * blurAmt * 2.0).rgb * 0.5;
+              vec3 rad = texture2D(tDiffuse, sampleUv - dir * blurAmt).rgb * 0.5
+                       + texture2D(tDiffuse, sampleUv - dir * blurAmt * 2.0).rgb * 0.5;
               col = mix(col, rad, 0.36);
             }
 
             col *= (1.0 + uExposureBias);
-            // Subtle cinematic contrast S-curve + cool shadow / warm highlight split tone + district LUT shift
             float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
             vec3 shadowTint = vec3(0.95, 0.97, 1.06);
             vec3 highlightTint = vec3(1.04, 1.01, 0.96);
@@ -495,7 +525,6 @@ export class StreetlineRenderer {
             col *= mix(vec3(1.0), uDistrictTint, 0.42);
             col = mix(col, col * col * (3.0 - 2.0 * col), 0.14);
 
-            // Dynamic vignette grounding focus & subtly pulsing tension when pursued / low HP
             vec2 d = dir * vec2(1.15, 1.0);
             float vigMask = smoothstep(0.42, 0.96, length(d));
             float vig = 1.0 - vigMask * (0.28 + uDangerTension * 0.2);
@@ -566,6 +595,10 @@ export class StreetlineRenderer {
     this.postSpeedTarget = Math.max(0, Math.min(1, (Math.abs(speedMps) - 24) / 68));
     this.postBurstTarget = burstActive ? 1.0 : 0.0;
     this.postDangerTarget = Math.max(0, Math.min(1, dangerTension));
+  }
+
+  public setRainLensContext(rainDensity: number, underCover: boolean): void {
+    this.postRainLensTarget = underCover ? 0 : Math.max(0, Math.min(1, rainDensity));
   }
 
   public setShakeIntensity(intensity: number): void {
@@ -829,6 +862,14 @@ export class StreetlineRenderer {
         4.0,
         dt
       );
+      this.gradingPass.uniforms.uRainLens.value = THREE.MathUtils.damp(
+        this.gradingPass.uniforms.uRainLens.value as number,
+        this.postRainLensTarget,
+        3.5,
+        dt
+      );
+      this.gradingPass.uniforms.uTime.value = this.elapsedTime;
+      this.gradingPass.uniforms.uRes.value.set(this.renderer.domElement.width, this.renderer.domElement.height);
     }
 
     // Texel-snapped shadow frustum centered near player to eliminate shadow swimming while driving
@@ -933,6 +974,9 @@ export class StreetlineRenderer {
     } else if (mode === 'hood') {
       this.targetPos.set(px - bx * 0.35, py + 1.38, pz - bz * 0.35);
       this.targetLook.set(px + lookAheadX * 32, py + 1.12, pz + lookAheadZ * 32);
+    } else if (mode === 'cockpit') {
+      this.targetPos.set(px + bx * 0.15, py + 1.16, pz + bz * 0.15);
+      this.targetLook.set(px + lookAheadX * 34, py + 1.08, pz + lookAheadZ * 34);
     } else if (mode === 'cinematicDrift') {
       this.targetPos.set(px + bx * (7.6 * pScale) + rx * (3.6 + driftLatBias * 0.45), py + 2.75 + pLift, pz + bz * (7.6 * pScale) + rz * (3.6 + driftLatBias * 0.45));
       this.targetLook.set(px + lookAheadX * 10, py + (isPortrait ? 0.25 : 1.05), pz + lookAheadZ * 10);

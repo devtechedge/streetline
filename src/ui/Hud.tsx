@@ -824,9 +824,54 @@ export const Hud = React.memo(function Hud({
                 <div className="h-full" style={{ width: `${hud.nitrous}%`, backgroundColor: coolHex }} />
               </div>
             </div>
+
+            {/* Compact 4-Corner Tire Thermals, Boost Bar & Assist Indicator */}
+            <div className="hidden sm:flex items-center gap-2.5 text-[9px] font-telemetry hud-text-stroke pt-0.5">
+              <div className="flex items-center gap-1" title="Tire Temperatures (FL/FR/RL/RR)">
+                {(hud.cornerTemps ?? [60, 60, 60, 60]).map((temp, idx) => {
+                  const blown = hud.cornerBlown?.[idx] ?? false;
+                  const col = blown ? '#ff1f5a' : temp > 110 ? '#ff5f00' : temp > 72 ? '#10b981' : '#38bdf8';
+                  return (
+                    <span
+                      key={idx}
+                      className="w-2.5 h-3.5 inline-block border border-white/25"
+                      style={{ backgroundColor: col }}
+                    />
+                  );
+                })}
+              </div>
+              <span className="text-cyan-300 font-bold">{(hud.boostBar ?? 0).toFixed(1)} BAR</span>
+              <span className="text-slate-400 uppercase">{hud.assistPreset ?? 'sport'}</span>
+            </div>
           </>
         )}
       </div>
+
+      {/* Tactical Dispatch Radio Callout Banner */}
+      {!minimal && hud.radioCallout && (
+        <div
+          data-testid="dispatch-callout"
+          className="fixed top-20 left-1/2 -translate-x-1/2 px-4 py-1.5 hud-panel border border-[#ff1f5a]/70 text-[11px] font-telemetry uppercase tracking-wider text-white"
+        >
+          <span className="text-[#ff1f5a] font-bold mr-2">● BPD</span>
+          {hud.radioCallout}
+        </div>
+      )}
+
+      {/* Stealth / Tunnel Status Pill */}
+      {!minimal && (hud.inTunnel || hud.stealthActive || hud.lightsOff) && (
+        <div className="fixed top-28 left-4 flex items-center gap-1.5 text-[10px] font-telemetry uppercase">
+          {hud.inTunnel && (
+            <span className="px-2 py-0.5 bg-amber-500/85 text-black font-bold">TUNNEL</span>
+          )}
+          {hud.lightsOff && (
+            <span className="px-2 py-0.5 bg-slate-900/90 border border-white/25 text-slate-300 font-bold">LIGHTS OFF [L]</span>
+          )}
+          {hud.stealthActive && (
+            <span className="px-2 py-0.5 bg-[#10b981]/90 text-black font-bold">STEALTH</span>
+          )}
+        </div>
+      )}
 
       {/* Optional Cinema Letterbox Bars in Replay Mode */}
       {hud.replayActive && hud.replayLetterbox && (

@@ -1457,6 +1457,48 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
     roadWeatherUniforms.uRainDensity.value = Math.max(0, Math.min(1, rainDensity));
     setWeatherWetness(wetness);
   };
+  // --- Downtown Bayshore Tunnel Expressway (matches coverZone tunnel_downtown_main at x=0, z=-210, d=180) ---
+  {
+    const tunnelGroup = new THREE.Group();
+    const wallMat = new THREE.MeshStandardMaterial({ color: '#1f242d', roughness: 0.85, metalness: 0.1 });
+    const ceilingMat = new THREE.MeshStandardMaterial({ color: '#12161c', roughness: 0.92, metalness: 0.08 });
+    const portalTrimMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.45, metalness: 0.55 });
+    const sodiumMat = new THREE.MeshBasicMaterial({ color: '#ffcf6e', toneMapped: false });
+
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(36, 1.4, 180), ceilingMat);
+    roof.position.set(0, 8.8, -210);
+    roof.castShadow = true;
+    roof.receiveShadow = true;
+    tunnelGroup.add(roof);
+
+    [-16.8, 16.8].forEach((wx) => {
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(1.6, 8.8, 180), wallMat);
+      wall.position.set(wx, 4.4, -210);
+      tunnelGroup.add(wall);
+    });
+
+    // Portal frames at south (z=-120) and north (z=-300) mouths
+    [-120, -300].forEach((pz) => {
+      const lintel = new THREE.Mesh(new THREE.BoxGeometry(38, 2.2, 2.2), portalTrimMat);
+      lintel.position.set(0, 9.2, pz);
+      tunnelGroup.add(lintel);
+      const chevron = new THREE.Mesh(new THREE.BoxGeometry(24, 0.35, 0.3), sodiumMat);
+      chevron.position.set(0, 8.15, pz + (pz === -120 ? 1.15 : -1.15));
+      tunnelGroup.add(chevron);
+    });
+
+    // Overhead glowing sodium light strips every 18m down the tunnel deck
+    const stripGeo = new THREE.BoxGeometry(0.45, 0.14, 7.5);
+    for (let tz = -132; tz >= -288; tz -= 18) {
+      [-7, 7].forEach((lx) => {
+        const s = new THREE.Mesh(stripGeo, sodiumMat);
+        s.position.set(lx, 8.0, tz);
+        tunnelGroup.add(s);
+      });
+    }
+    group.add(tunnelGroup);
+  }
+
   setWeatherWetness(0.12);
 
   return {

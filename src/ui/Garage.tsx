@@ -27,8 +27,10 @@ import {
   samplePowerCurve,
 } from '../core/customize';
 import { ThemeToggle } from './ThemeToggle';
+import { TuningBench } from './TuningBench';
+import { LiveryStudio } from './LiveryStudio';
 
-type GarageTab = 'rides' | 'perf' | 'body' | 'paint' | 'tags' | 'exhaust' | 'share';
+type GarageTab = 'rides' | 'perf' | 'tuning' | 'body' | 'paint' | 'livery' | 'tags' | 'exhaust' | 'share';
 
 let wrapLayerSeq = 1;
 
@@ -181,8 +183,10 @@ export function Garage({ save, onUpdateSave, onPreviewRev, onClose }: GarageProp
   const tabs: Array<{ id: GarageTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
     { id: 'rides', label: 'Rides', icon: Car },
     { id: 'perf', label: 'Performance', icon: Gauge },
+    { id: 'tuning', label: 'Tuning', icon: Sliders },
     { id: 'body', label: 'Body & Stance', icon: Sliders },
     { id: 'paint', label: 'Paint & Wrap', icon: Palette },
+    { id: 'livery', label: 'Livery Studio', icon: Palette },
     { id: 'tags', label: 'Tags & Audio', icon: Sparkles },
     { id: 'exhaust', label: 'Exhaust', icon: Volume2 },
     { id: 'share', label: 'Share', icon: Share2 },
@@ -692,6 +696,21 @@ export function Garage({ save, onUpdateSave, onPreviewRev, onClose }: GarageProp
                 </button>
               </div>
             </div>
+          )}
+
+          {tab === 'tuning' && (
+            <TuningBench
+              spec={spec}
+              customization={cust}
+              onChange={(nextCust) => patchCust(nextCust, false)}
+            />
+          )}
+
+          {tab === 'livery' && (
+            <LiveryStudio
+              customization={cust}
+              onChange={(nextCust) => patchCust(nextCust, true)}
+            />
           )}
 
           {tab === 'share' && (

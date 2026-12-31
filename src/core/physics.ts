@@ -1,6 +1,15 @@
 import { EffectiveStats } from './customize';
 import { addBurstCharge, createInitialNitrousState, stepNitrous } from './nitrous';
-import { InputState, SurfaceKind, TireCompound, TransmissionMode, VehicleSpec, VehicleState } from './types';
+import {
+  InputState,
+  SurfaceKind,
+  TireCompound,
+  TransmissionMode,
+  VehicleSpec,
+  VehicleState,
+  VehicleTuning,
+} from './types';
+import { createDefaultTuning, stepFourCornerDynamics } from './vehicleDynamics';
 import {
   BayshoreWorld,
   getSurfaceProfileAt,
@@ -147,7 +156,9 @@ export function stepVehiclePhysics(
   isPlayer = false,
   transmissionMode: TransmissionMode = 'auto',
   tireCompound?: TireCompound,
-  weatherEnv?: { gripMultiplier: number; aquaplaneDrag: number; slipstreamBoost?: number }
+  weatherEnv?: { gripMultiplier: number; aquaplaneDrag: number; slipstreamBoost?: number; wetness?: number },
+  tuning?: VehicleTuning,
+  turboLevel = 0
 ): PhysicsStepEvents {
   const safeDt = Math.min(dt, MAX_FRAME_DT);
 
@@ -566,6 +577,31 @@ export function stepVehiclePhysics(
   // Check oncoming lane & overhead cover
   v.oncoming = isPointOnOncomingLane(world, v.x, v.z, v.heading);
   v.underCover = isPointUnderCover(world, v.x, v.z, v.y);
+
+  // Step 4-corner spring-damper suspension, tire thermals/wear, turbo spool, aero & directional blowouts
+  const activeTuning = tuning ?? createDefaultTuning(spec);
+  const dyn = stepFourCornerDynamics(
+    v,
+    spec,
+    activeTuning,
+    compound,
+    surface.kind,
+    weatherEnv?.wetness ?? (surface.kind === 'wet' ? 0.6 : 0),
+    input.throttle,
+    input.brake,
+    input.handbrake,
+    input.steer,
+    (weatherEnv?.slipstreamBoost ?? 0) > 0.05,
+    turboLevel,
+    safeDt
+  );
+  if (Math.abs(dyn.yawTorqueBias) > 0.001 && !v.airborne) {
+    v.angularVel += dyn.yawTorqueBias * safeDt * 1.4;
+  }
+  if (dyn.dragExtra > 0.02 && !v.airborne) {
+    const sign = v.speed >= 0 ? 1 : -1;
+    v.speed = sign * Math.max(0, Math.abs(v.speed) - dyn.dragExtra * safeDt * 0.45);
+  }
 
   // Suspension pitch/roll from real longitudinal/lateral load transfer, bike wheelie/stoppie & anti-flip lean
   const bikeWheeliePitch =

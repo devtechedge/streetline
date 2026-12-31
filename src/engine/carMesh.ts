@@ -146,8 +146,38 @@ function drawWrapShape(ctx: CanvasRenderingContext2D, layer: WrapLayer, w: numbe
         }
       }
       break;
+    case 'number':
+      ctx.font = `italic bold ${Math.round(112 * s)}px sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(layer.label || '07', 0, 0);
+      break;
+    case 'star':
+      ctx.beginPath();
+      for (let k = 0; k < 10; k++) {
+        const ang = (k * Math.PI) / 5 - Math.PI / 2;
+        const rad = (k % 2 === 0 ? 78 : 32) * s;
+        if (k === 0) ctx.moveTo(Math.cos(ang) * rad, Math.sin(ang) * rad);
+        else ctx.lineTo(Math.cos(ang) * rad, Math.sin(ang) * rad);
+      }
+      ctx.closePath();
+      ctx.fill();
+      break;
+    case 'wing':
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(145 * s, -48 * s);
+      ctx.lineTo(120 * s, -12 * s);
+      ctx.lineTo(80 * s, 18 * s);
+      ctx.lineTo(0, 28 * s);
+      ctx.closePath();
+      ctx.fill();
+      break;
   }
   ctx.restore();
+  if (layer.mirror && layer.x !== 0.5) {
+    drawWrapShape(ctx, { ...layer, x: 1 - layer.x, rotation: -layer.rotation, mirror: false }, w, h);
+  }
 }
 
 export function createWrapCanvasTexture(cust: VehicleCustomization, maxAnisotropy = 4): THREE.CanvasTexture {

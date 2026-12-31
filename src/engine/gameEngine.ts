@@ -76,8 +76,13 @@ import {
   BayshoreWorld,
   createBayshoreWorld,
   getDistrictAt,
+  isPointInTunnel,
   queryGroundHeight,
 } from '../core/world';
+import { createPursuitDirector, stepPursuitDirector } from '../core/pursuitDirector';
+import { ExtendedTrafficCar, assignTrafficClasses, stepTrafficEcology } from '../core/trafficAi';
+import { CockpitController } from './cockpitView';
+import { DestructibleManager } from './destructibles';
 import { WeatherState, createWeatherState, setWeatherPreset, stepWeather } from '../core/weather';
 import { PhotoModeController } from './photoMode';
 import { ReplayController } from './replayController';
@@ -158,6 +163,13 @@ export class StreetlineGameEngine {
   private readonly hudBuilder = new HudSnapshotBuilder();
   private readonly hazardPool: HazardPoolManager;
   private readonly ambient: WorldAmbientSystem;
+  private readonly cockpit: CockpitController;
+  private readonly destructibles: DestructibleManager;
+  private readonly pursuitDirector = createPursuitDirector();
+  private extTraffic: ExtendedTrafficCar[] = [];
+  private lightsOff = false;
+  private inTunnel = false;
+  private lastAudioEnergy = 0;
   private readonly pursuitCoord = new PursuitCoordinator();
   private readonly frontWheelSets = new WeakMap<VehicleMeshBundle, Set<THREE.Object3D>>();
   private activeSideBetEscrow = 0;
@@ -218,6 +230,10 @@ export class StreetlineGameEngine {
     );
     this.ambient = new WorldAmbientSystem(this.world, this.city.chopperSpotlight);
     this.renderer.scene.add(this.ambient.group);
+    this.cockpit = new CockpitController(this.renderer.isSoftwareGl);
+    this.renderer.scene.add(this.cockpit.group);
+    this.destructibles = new DestructibleManager(this.world);
+    this.renderer.scene.add(this.destructibles.group);
 
     this.vfx = new StreetArtVfxSystem();
     this.renderer.scene.add(this.vfx.group);
@@ -230,7 +246,7 @@ export class StreetlineGameEngine {
       initialSave.settings.muted
     );
     this.audio.setRadioStation(initialSave.settings.radioStation ?? 'synth');
-    this.audio.setCabinMuffled(initialSave.settings.cameraMode === 'hood');
+    this.audio.setCabinMuffled(initialSave.settings.cameraMode === 'hood' || initialSave.settings.cameraMode === 'cockpit');
 
     // Spawn player cleanly in the right boulevard lane facing north toward skyline vista
     const spec = getVehicleSpec(initialSave.selectedVehicleId);
@@ -244,9 +260,11 @@ export class StreetlineGameEngine {
     this.playerMesh = buildVehicleMesh(spec, cust, { maxAnisotropy: this.renderer.maxAnisotropy });
     this.renderer.scene.add(this.playerMesh.group);
 
-    // Ambient traffic
-    this.traffic = spawnTrafficCars(this.world, 22);
-    for (const car of this.traffic) {
+    // Ambient multi-class smart traffic ecology
+    this.traffic = spawnTrafficCars(this.world, 34);
+    this.extTraffic = assignTrafficClasses(this.traffic);
+    this.traffic = this.extTraffic;
+    for (const car of this.extTraffic) {
       const m = buildTrafficMesh(car.color);
       this.renderer.scene.add(m);
       this.trafficMeshes.push(m);
@@ -270,6 +288,7 @@ export class StreetlineGameEngine {
       onCycleCamera: () => this.cycleCamera(),
       onToggleMinimalHud: () => this.toggleMinimalHud(),
       onCycleRadio: () => this.cycleRadioStation(),
+      onToggleLights: () => this.toggleHeadlightsStealth(),
       onOpenMap: () => this.callbacks.onOpenMap(),
       onTogglePause: () => this.callbacks.onTogglePause(),
     });
@@ -387,11 +406,18 @@ export class StreetlineGameEngine {
   }
 
   public cycleCamera(): void {
-    const order: CameraMode[] = ['chaseNear', 'chaseFar', 'hood', 'bumper', 'cinematicDrift'];
+    const order: CameraMode[] = ['chaseNear', 'chaseFar', 'hood', 'cockpit', 'bumper', 'cinematicDrift'];
     const idx = order.indexOf(this.save.settings.cameraMode);
     this.save.settings.cameraMode = order[(idx + 1) % order.length];
-    this.audio.setCabinMuffled(this.save.settings.cameraMode === 'hood');
+    this.audio.setCabinMuffled(
+      this.save.settings.cameraMode === 'hood' || this.save.settings.cameraMode === 'cockpit'
+    );
     this.callbacks.onSaveChanged({ ...this.save });
+    this.emitHud();
+  }
+
+  public toggleHeadlightsStealth(): void {
+    this.lightsOff = !this.lightsOff;
     this.emitHud();
   }
 
@@ -1045,9 +1071,53 @@ export class StreetlineGameEngine {
         gripMultiplier: this.weather.gripMultiplier,
         aquaplaneDrag: this.weather.aquaplaneDrag,
         slipstreamBoost,
-      }
+        wetness: this.weather.wetness,
+      },
+      cust.tuning,
+      cust.upgrades.turbo
     );
     this.lastSkidIntensity = physEv.skidIntensity ?? 0;
+    this.inTunnel = isPointInTunnel(this.world, this.player.x, this.player.z, this.player.y);
+
+    // Tactical squad pursuit director + stealth cooldown bonus
+    const dirRes = stepPursuitDirector(
+      this.pursuitDirector,
+      this.pursuit,
+      this.cops,
+      this.player.underCover,
+      this.lightsOff,
+      this.player.speed,
+      dt
+    );
+    if (dirRes.maneuverChanged) {
+      this.audio.playRadioDispatchBeep();
+    }
+    if (this.pursuit.fsm === 'cooldown' && dirRes.cooldownMult > 1.01) {
+      this.pursuit.cooldownTimer += dt * (dirRes.cooldownMult - 1.0);
+    }
+
+    // Smart multi-class traffic ecology & interactive destructible streetscape
+    const eco = stepTrafficEcology(
+      this.extTraffic,
+      this.player.x,
+      this.player.z,
+      this.player.speed,
+      this.pursuit.fsm === 'pursuit' || this.cops.length > 0,
+      dt
+    );
+    if (eco.honkTriggered) this.audio.playCarHorn();
+    this.destructibles.step(
+      dt,
+      this.simTime,
+      this.player.x,
+      this.player.z,
+      this.player.speed,
+      this.player.heading,
+      this.vfx,
+      this.audio
+    );
+    this.audio.setAcousticZone(this.inTunnel ? 'tunnel' : getDistrictAt(this.player.x, this.player.z).id === 'downtown' ? 'canyon' : 'open');
+    this.lastAudioEnergy = this.audio.getAudioEnergy(this.simTime);
 
     // Record 20 Hz multi-actor rolling replay frame (zero allocation)
     const replayRacers =
@@ -1723,9 +1793,11 @@ export class StreetlineGameEngine {
     }
 
     this.city.updateWeatherUniforms(this.simTime, this.weather.rainDensity, this.weather.wetness);
+    this.ambient.setRainActive(this.weather.rainDensity > 0.16);
     const cloudDensity =
       this.weather.active === 'storm' ? 0.96 : this.weather.active === 'rain' ? 0.82 : this.weather.active === 'overcast' ? 0.68 : 0.34;
     this.renderer.applyWeatherAtmosphere(this.weather.fogMultiplier, this.weather.lightningFlash, cloudDensity);
+    this.renderer.setRainLensContext(this.weather.rainDensity, this.player.underCover);
 
     this.vfx.step(
       dt,
@@ -1780,6 +1852,27 @@ export class StreetlineGameEngine {
         this.player.vx,
         this.player.vz,
         lookBack
+      );
+    }
+
+    // Drivable First-Person Cockpit View visibility & live cluster/wipers/mirror
+    const showCockpit =
+      this.phase === 'playing' &&
+      !this.photoMode.active &&
+      !this.replayCtrl.active &&
+      this.save.settings.cameraMode === 'cockpit';
+    this.cockpit.group.visible = showCockpit;
+    this.playerMesh.group.visible = !showCockpit;
+    if (showCockpit) {
+      this.cockpit.update(
+        dt,
+        this.simTime,
+        this.renderer.camera,
+        this.player,
+        this.save.settings.speedUnit,
+        this.weather.rainDensity,
+        this.player.underCover,
+        this.pursuit.heat
       );
     }
   }
@@ -1924,6 +2017,13 @@ export class StreetlineGameEngine {
       driftZoneScore: this.activityTracker.activeDriftScore,
       driftZoneTarget: this.activityTracker.activeDriftTarget,
       lastGhostCode: this.lastGhostCode,
+      pursuitManeuver: this.pursuitDirector.maneuver,
+      radioCallout: this.pursuitDirector.radioCallout,
+      stealthActive: this.pursuitDirector.stealthActive,
+      lightsOff: this.lightsOff,
+      audioEnergy: this.lastAudioEnergy,
+      inTunnel: this.inTunnel,
+      assistPreset: this.getPlayerCust().tuning?.assistPreset ?? 'sport',
     });
     this.callbacks.onHudUpdate(snapshot);
   }
@@ -1959,6 +2059,7 @@ export class StreetlineGameEngine {
     }
 
     this.syncSceneTransforms(dt);
+    this.cockpit.renderMirrorIfNeeded(dt, this.renderer.renderer, this.renderer.scene, this.player);
     this.renderer.reportFrameTime(rawDt);
     this.renderer.render();
 
@@ -1988,6 +2089,8 @@ export class StreetlineGameEngine {
     this.ghosts.dispose();
     this.hazardPool.dispose();
     this.ambient.dispose();
+    this.cockpit.dispose();
+    this.destructibles.dispose();
     const sharedTex = getSharedVehicleTextures();
     this.playerMesh.wrapTexture?.dispose();
     disposeObject3D(this.playerMesh.group, { skipTextures: sharedTex });

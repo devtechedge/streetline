@@ -324,6 +324,32 @@ export function createBuildingMaterialsKit(
     return new THREE.MeshBasicMaterial({ map: tex, toneMapped: false });
   });
 
+  // Inject subtle view-angle interior room parallax depth shimmer across glass facade windows
+  for (let i = 0; i < facadeMats.length; i++) {
+    const fMat = facadeMats[i];
+    fMat.customProgramCacheKey = () => 'bayshore-facade-parallax-v1';
+    fMat.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vFacadeWorldPos;\nvarying vec3 vFacadeWorldNorm;')
+        .replace(
+          '#include <worldpos_vertex>',
+          '#include <worldpos_vertex>\nvFacadeWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvFacadeWorldNorm = normalize(mat3(modelMatrix) * objectNormal);'
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vFacadeWorldPos;\nvarying vec3 vFacadeWorldNorm;')
+        .replace(
+          '#include <emissivemap_fragment>',
+          `#include <emissivemap_fragment>
+           vec3 vDir = normalize(cameraPosition - vFacadeWorldPos);
+           float glance = abs(dot(vDir, normalize(vFacadeWorldNorm)));
+           // Slight recessed room depth brightening at head-on view & warm interior parallax tint
+           float roomCell = sin(vFacadeWorldPos.y * 1.45) * sin((vFacadeWorldPos.x + vFacadeWorldPos.z) * 0.9);
+           float parallaxShift = 0.72 + 0.38 * glance + roomCell * 0.08 * (1.0 - glance);
+           totalEmissiveRadiance *= parallaxShift;`
+        );
+    };
+  }
+
   return {
     facadeMats,
     lobbyMat,

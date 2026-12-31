@@ -6,13 +6,27 @@ const STORAGE_KEY = 'streetline_overdrive_save_v1';
 
 const wrapLayerSchema = z.object({
   id: z.string(),
-  shape: z.enum(['stripe', 'chevron', 'bolt', 'block', 'circle', 'slash', 'checkers']),
+  shape: z.enum(['stripe', 'chevron', 'bolt', 'block', 'circle', 'slash', 'checkers', 'number', 'star', 'wing']),
   x: z.number(),
   y: z.number(),
   scale: z.number(),
   rotation: z.number(),
   color: z.string(),
   opacity: z.number(),
+  finish: z.enum(['gloss', 'matte', 'chrome']).optional(),
+  mirror: z.boolean().optional(),
+  label: z.string().optional(),
+});
+
+const tuningSchema = z.object({
+  gearRatios: z.tuple([z.number(), z.number(), z.number(), z.number(), z.number(), z.number()]),
+  finalDrive: z.number(),
+  springStiffness: z.number(),
+  damperRebound: z.number(),
+  brakeBiasFront: z.number(),
+  lsdLock: z.number(),
+  wingAngle: z.number(),
+  assistPreset: z.enum(['full', 'sport', 'off']),
 });
 
 const customizationSchema = z.object({
@@ -52,6 +66,7 @@ const customizationSchema = z.object({
     drivetrain: z.number(),
     tires: z.enum(['street', 'grip', 'driftPro']),
   }),
+  tuning: tuningSchema.optional(),
 });
 
 const contractSchema = z.object({
@@ -105,7 +120,7 @@ const saveSchema = z.object({
     muted: z.boolean(),
     radioStation: z.enum(['synth', 'phonk', 'breakbeat', 'off']).optional(),
     weather: z.enum(['clear', 'overcast', 'rain', 'storm', 'auto']).optional(),
-    cameraMode: z.enum(['chaseNear', 'chaseFar', 'hood', 'bumper', 'cinematicDrift', 'garageOrbit']),
+    cameraMode: z.enum(['chaseNear', 'chaseFar', 'hood', 'bumper', 'cockpit', 'cinematicDrift', 'garageOrbit']),
     cloakedTags: z.boolean(),
     timeOfDay: z.enum(['day', 'sunset', 'night', 'blackout']),
     shakeIntensity: z.number().min(0).max(1).optional(),

@@ -17,7 +17,7 @@ import { BayshoreWorld, getDistrictAt } from '../core/world';
 import { LockdownState } from '../core/modes/lockdown';
 import { StreetRaceState } from '../core/modes/streetRace';
 
-import { ActiveWeather, RadioStationId, ReplayCameraMode, WeatherPreset } from '../core/types';
+import { ActiveWeather, AssistPreset, PursuitManeuver, RadioStationId, ReplayCameraMode, WeatherPreset } from '../core/types';
 import { getCopRankFromXp } from '../core/economy';
 
 export interface HudBuildInput {
@@ -57,6 +57,13 @@ export interface HudBuildInput {
   driftZoneScore?: number;
   driftZoneTarget?: number;
   lastGhostCode?: string | null;
+  pursuitManeuver?: PursuitManeuver;
+  radioCallout?: string | null;
+  stealthActive?: boolean;
+  lightsOff?: boolean;
+  audioEnergy?: number;
+  inTunnel?: boolean;
+  assistPreset?: AssistPreset;
 }
 
 export class HudSnapshotBuilder {
@@ -202,6 +209,30 @@ export class HudSnapshotBuilder {
       replayCamera: inp.replayCamera,
       replayLetterbox: inp.replayLetterbox,
       lastGhostCode: inp.lastGhostCode,
+      boostBar: player.boostBar ?? 0,
+      cornerTemps: player.corners
+        ? [
+            Math.round(player.corners[0].tempC),
+            Math.round(player.corners[1].tempC),
+            Math.round(player.corners[2].tempC),
+            Math.round(player.corners[3].tempC),
+          ]
+        : [60, 60, 60, 60],
+      cornerBlown: player.corners
+        ? [
+            player.corners[0].blown,
+            player.corners[1].blown,
+            player.corners[2].blown,
+            player.corners[3].blown,
+          ]
+        : [false, false, false, false],
+      pursuitManeuver: inp.pursuitManeuver ?? 'NONE',
+      radioCallout: inp.radioCallout ?? null,
+      stealthActive: inp.stealthActive ?? false,
+      lightsOff: inp.lightsOff ?? false,
+      audioEnergy: inp.audioEnergy ?? 0,
+      inTunnel: inp.inTunnel ?? false,
+      assistPreset: inp.assistPreset ?? 'sport',
     };
   }
 }

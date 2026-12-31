@@ -29,6 +29,11 @@ export class WorldAmbientSystem {
   private readonly boats: HarborBoat[] = [];
   private readonly billboardTexes: THREE.CanvasTexture[] = [];
   private readonly repairArchMats: THREE.MeshBasicMaterial[] = [];
+  private pedMesh: THREE.InstancedMesh | null = null;
+  private umbrellaMesh: THREE.InstancedMesh | null = null;
+  private readonly pedData: Array<{ x: number; z: number; dx: number; dz: number; phase: number; speed: number }> = [];
+  private readonly pedDummy = new THREE.Object3D();
+  private lighthouseBeam: THREE.Group | null = null;
 
   private readonly geos: THREE.BufferGeometry[] = [];
   private readonly mats: THREE.Material[] = [];
@@ -100,6 +105,90 @@ export class WorldAmbientSystem {
 
     // 5) Glowing Repair / Cool-Down arch bays anchored over gas stations
     this.buildRepairBays(world);
+
+    // 6) GPU-instanced sidewalk pedestrian silhouettes (umbrella-equipped during rain!)
+    this.buildPedestrians(world);
+
+    // 7) Rotating harbor lighthouse beacon overlooking Bayshore Docks
+    this.buildLighthouse();
+  }
+
+  private buildPedestrians(world: BayshoreWorld): void {
+    const count = 44;
+    const pedGeo = this.trackGeo(new THREE.CylinderGeometry(0.22, 0.28, 1.65, 6));
+    const pedMat = this.trackMat(new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.78 }));
+    this.pedMesh = new THREE.InstancedMesh(pedGeo, pedMat, count);
+    this.pedMesh.frustumCulled = false;
+
+    const umbGeo = this.trackGeo(new THREE.ConeGeometry(0.62, 0.26, 7));
+    const umbMat = this.trackMat(new THREE.MeshBasicMaterial({ color: '#38bdf8', transparent: true, opacity: 0.85 }));
+    this.umbrellaMesh = new THREE.InstancedMesh(umbGeo, umbMat, count);
+    this.umbrellaMesh.visible = false;
+    this.umbrellaMesh.frustumCulled = false;
+
+    const palette = ['#f43f5e', '#38bdf8', '#facc15', '#a78bfa', '#e2e8f0', '#fb923c', '#34d399'];
+    const c = new THREE.Color();
+    let placed = 0;
+    for (let i = 0; i < world.roads.length && placed < count; i++) {
+      const seg = world.roads[i];
+      if (seg.isHighway || seg.y1 !== 0 || seg.y2 !== 0) continue;
+      const dx = seg.x2 - seg.x1;
+      const dz = seg.z2 - seg.z1;
+      const len = Math.hypot(dx, dz);
+      if (len < 70) continue;
+      const nx = -dz / len;
+      const nz = dx / len;
+      const side = placed % 2 === 0 ? 1 : -1;
+      const sx = seg.x1 + dx * 0.25 + nx * (seg.width * 0.5 + 3.2) * side;
+      const sz = seg.z1 + dz * 0.25 + nz * (seg.width * 0.5 + 3.2) * side;
+      this.pedData.push({
+        x: sx,
+        z: sz,
+        dx: (dx / len) * (placed % 2 === 0 ? 1 : -1),
+        dz: (dz / len) * (placed % 2 === 0 ? 1 : -1),
+        phase: placed * 0.7,
+        speed: 1.1 + (placed % 5) * 0.2,
+      });
+      c.set(palette[placed % palette.length]);
+      this.pedMesh.setColorAt(placed, c);
+      placed++;
+    }
+    this.pedMesh.count = placed;
+    this.umbrellaMesh.count = placed;
+    if (this.pedMesh.instanceColor) this.pedMesh.instanceColor.needsUpdate = true;
+    this.group.add(this.pedMesh, this.umbrellaMesh);
+  }
+
+  private buildLighthouse(): void {
+    const tower = new THREE.Group();
+    const base = new THREE.Mesh(
+      this.trackGeo(new THREE.CylinderGeometry(2.8, 4.4, 34, 12)),
+      this.trackMat(new THREE.MeshStandardMaterial({ color: '#f1f5f9', roughness: 0.7 }))
+    );
+    base.position.y = 17;
+    const band = new THREE.Mesh(
+      this.trackGeo(new THREE.CylinderGeometry(3.35, 3.85, 7, 12)),
+      this.trackMat(new THREE.MeshStandardMaterial({ color: '#dc2626', roughness: 0.6 }))
+    );
+    band.position.y = 20;
+    this.lighthouseBeam = new THREE.Group();
+    this.lighthouseBeam.position.y = 34.5;
+    const beamGeo = this.trackGeo(new THREE.ConeGeometry(8, 120, 12, 1, true));
+    beamGeo.rotateX(Math.PI / 2);
+    beamGeo.translate(0, 0, 60);
+    const beamMat = this.trackMat(new THREE.MeshBasicMaterial({
+      color: '#fef08a',
+      transparent: true,
+      opacity: 0.14,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }));
+    const beam = new THREE.Mesh(beamGeo, beamMat);
+    this.lighthouseBeam.add(beam);
+    tower.add(base, band, this.lighthouseBeam);
+    tower.position.set(840, 0, 740);
+    this.group.add(tower);
   }
 
   private trackGeo<T extends THREE.BufferGeometry>(g: T): T {
@@ -288,6 +377,38 @@ export class WorldAmbientSystem {
       m.opacity = archPulse;
       m.color.set(isPursuit ? '#00f0ff' : '#10b981');
     }
+
+    // Rotate harbor lighthouse beacon
+    if (this.lighthouseBeam) {
+      this.lighthouseBeam.rotation.y = simTime * 0.65;
+    }
+
+    // Update GPU-instanced pedestrians & rain umbrellas
+    if (this.pedMesh && this.umbrellaMesh) {
+      for (let i = 0; i < this.pedData.length; i++) {
+        const pd = this.pedData[i];
+        const stroll = Math.sin(simTime * 0.35 + pd.phase) * 14 * pd.speed;
+        const bob = Math.abs(Math.sin(simTime * 5.2 + pd.phase)) * 0.08;
+        const px = pd.x + pd.dx * stroll;
+        const pz = pd.z + pd.dz * stroll;
+        this.pedDummy.position.set(px, 0.85 + bob, pz);
+        this.pedDummy.rotation.set(0, Math.atan2(pd.dx, pd.dz), 0);
+        this.pedDummy.scale.set(1, 1, 1);
+        this.pedDummy.updateMatrix();
+        this.pedMesh.setMatrixAt(i, this.pedDummy.matrix);
+        if (this.umbrellaMesh.visible) {
+          this.pedDummy.position.set(px, 2.02 + bob, pz);
+          this.pedDummy.updateMatrix();
+          this.umbrellaMesh.setMatrixAt(i, this.pedDummy.matrix);
+        }
+      }
+      this.pedMesh.instanceMatrix.needsUpdate = true;
+      if (this.umbrellaMesh.visible) this.umbrellaMesh.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  public setRainActive(active: boolean): void {
+    if (this.umbrellaMesh) this.umbrellaMesh.visible = active;
   }
 
   public dispose(): void {

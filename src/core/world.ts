@@ -348,7 +348,8 @@ export function createBayshoreWorld(): BayshoreWorld {
   coverZones.push(
     { id: 'cover_n', x: 0, z: -860, w: 320, d: 64, clearanceY: 6 },
     { id: 'cover_s', x: 0, z: 860, w: 320, d: 64, clearanceY: 6 },
-    { id: 'cover_canal_e', x: 420, z: 0, w: 120, d: 44, clearanceY: 5 }
+    { id: 'cover_canal_e', x: 420, z: 0, w: 120, d: 44, clearanceY: 5 },
+    { id: 'tunnel_downtown_main', x: 0, z: -210, w: 34, d: 180, clearanceY: 8.5 }
   );
 
   // 3. Harbor Docks loop (southeast plaza + container lanes)
@@ -880,6 +881,16 @@ export function queryGroundHeight(world: BayshoreWorld, x: number, z: number): {
 export function isPointUnderCover(world: BayshoreWorld, x: number, z: number, y: number): boolean {
   for (const c of world.coverZones) {
     if (y > c.clearanceY) continue;
+    if (Math.abs(x - c.x) <= c.w * 0.5 && Math.abs(z - c.z) <= c.d * 0.5) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isPointInTunnel(world: BayshoreWorld, x: number, z: number, y: number): boolean {
+  for (const c of world.coverZones) {
+    if (!c.id.startsWith('tunnel_') || y > c.clearanceY) continue;
     if (Math.abs(x - c.x) <= c.w * 0.5 && Math.abs(z - c.z) <= c.d * 0.5) {
       return true;
     }

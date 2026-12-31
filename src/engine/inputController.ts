@@ -9,6 +9,7 @@ export interface InputControllerHooks {
   onCycleCamera: () => void;
   onToggleMinimalHud: () => void;
   onCycleRadio?: () => void;
+  onToggleLights?: () => void;
   onOpenMap: () => void;
   onTogglePause: () => void;
 }
@@ -155,6 +156,7 @@ export class InputController {
       if (k === 'KeyC' && phase === 'playing') this.hooks.onCycleCamera();
       if (k === 'KeyH' && phase === 'playing') this.hooks.onToggleMinimalHud();
       if (k === 'KeyN' && phase === 'playing') this.hooks.onCycleRadio?.();
+      if (k === 'KeyL' && phase === 'playing') this.hooks.onToggleLights?.();
       if (k === 'KeyM' && (phase === 'playing' || phase === 'map')) {
         this.hooks.onOpenMap();
       }

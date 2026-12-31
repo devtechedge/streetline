@@ -25,9 +25,21 @@ import {
   createBayshoreWorld,
   getSurfaceProfileAt,
   getTrafficSignalState,
+  isPointInTunnel,
   queryGroundHeight,
   resolveBuildingCollision,
 } from './world';
+import {
+  computeAeroForces,
+  computeTireThermalFactor,
+  createDefaultTuning,
+  punctureNearestCorner,
+  sanitizeTuning,
+  simulateDynoMetrics,
+  stepFourCornerDynamics,
+} from './vehicleDynamics';
+import { assignTrafficClasses, stepTrafficEcology } from './trafficAi';
+import { createPursuitDirector, stepPursuitDirector } from './pursuitDirector';
 import {
   computeSlipstreamBoost,
   createVehicleState,
@@ -62,6 +74,7 @@ import {
   createInitialPursuitState,
   heatFromScore,
   spawnCopUnit,
+  spawnTrafficCars,
   stepPursuitSystem,
   stepRacerAi,
   stepRoadblockCollisions,
@@ -1404,6 +1417,112 @@ test('multi-actor replay buffer records and interpolates up to REPLAY_MAX_ACTORS
   assert.equal(out.actors[REPLAY_MAX_ACTORS - 1].kind, 2);
   assert.ok(out.actors[0].x > 0 && out.actors[0].x < 6);
 });
+
+test('computeAeroForces scales quadratically with speed and deploys airbrake on hard braking', () => {
+  const slow = computeAeroForces(15, 1400, 0.7, 0.0, false);
+  const fast = computeAeroForces(60, 1400, 0.7, 0.0, false);
+  assert.ok(fast.downforceRearN > slow.downforceRearN * 12);
+  const brakeFast = computeAeroForces(60, 1400, 0.7, 0.9, false);
+  assert.equal(brakeFast.airbrakeActive, true);
+  assert.ok(brakeFast.dragAccelMps2 > fast.dragAccelMps2);
+  const drafting = computeAeroForces(60, 1400, 0.7, 0.0, true);
+  assert.ok(drafting.downforceFrontN < fast.downforceFrontN);
+});
+
+test('computeTireThermalFactor peaks in optimal window and penalizes wear', () => {
+  const cold = computeTireThermalFactor(30, 'grip', 0);
+  const optimal = computeTireThermalFactor(92, 'grip', 0);
+  const overheated = computeTireThermalFactor(138, 'grip', 0);
+  const worn = computeTireThermalFactor(92, 'grip', 0.9);
+  assert.ok(optimal > cold);
+  assert.ok(optimal > overheated);
+  assert.ok(optimal > worn);
+});
+
+test('stepFourCornerDynamics builds turbo boostBar, header glow, and corner compression under load', () => {
+  const spec = getVehicleSpec('phantom_x05');
+  const tuning = createDefaultTuning(spec);
+  const p = createVehicleState('p', spec, 0, 0, 0);
+  p.speed = 54;
+  p.rpm = 0.9;
+  p.loadTransferLong = 0.65;
+  p.loadTransferLat = 0.55;
+  for (let i = 0; i < 60; i++) {
+    stepFourCornerDynamics(p, spec, tuning, 'grip', 'tarmac', 0, 1, 0, false, 0.25, false, 3, 1 / 60);
+  }
+  assert.ok((p.boostBar ?? 0) > 0.8);
+  assert.ok((p.headerGlow ?? 0) > 0.2);
+  assert.ok(p.corners && p.corners[2].compression > p.corners[0].compression);
+});
+
+test('punctureNearestCorner blows closest wheel and creates directional yaw torque bias', () => {
+  const spec = getVehicleSpec('solara_sc');
+  const tuning = createDefaultTuning(spec);
+  const p = createVehicleState('p', spec, 0, 0, 0);
+  p.speed = 42;
+  const hitCorner = punctureNearestCorner(p, -1.2, -1.4); // FL
+  assert.equal(hitCorner, 0);
+  assert.equal(p.corners?.[0].blown, true);
+  const dyn = stepFourCornerDynamics(p, spec, tuning, 'street', 'tarmac', 0, 0.5, 0, false, 0, false, 0, 1 / 60);
+  assert.ok(dyn.blownCount >= 1);
+  assert.ok(dyn.yawTorqueBias < 0); // pulls left toward blown FL
+});
+
+test('sanitizeTuning clamps out-of-range values and simulateDynoMetrics returns plausible performance', () => {
+  const spec = getVehicleSpec('phantom_x05');
+  const bad = sanitizeTuning({ finalDrive: 99, springStiffness: -5, assistPreset: 'invalid' }, spec);
+  assert.equal(bad.finalDrive, 1.25);
+  assert.equal(bad.springStiffness, 0.7);
+  assert.equal(bad.assistPreset, 'sport');
+  const cust = createDefaultCustomization(spec);
+  const stats = computeEffectiveStats(spec, cust);
+  const dyno = simulateDynoMetrics(spec, stats, createDefaultTuning(spec), 2);
+  assert.ok(dyno.zeroToSixtySec >= 1.6 && dyno.zeroToSixtySec <= 8.5);
+  assert.ok(dyno.quarterMileSec > dyno.zeroToSixtySec);
+  assert.ok(dyno.topSpeedMph > 120);
+  assert.ok(dyno.skidpadG >= 0.75);
+  assert.ok(dyno.powerCurve.length >= 10);
+});
+
+test('Downtown tunnel cover zone registers inTunnel cleanly', () => {
+  const world = createBayshoreWorld();
+  assert.equal(isPointInTunnel(world, 0, -210, 1.0), true);
+  assert.equal(isPointInTunnel(world, 0, 42, 1.0), false);
+});
+
+test('assignTrafficClasses creates multi-class ecology and stepTrafficEcology yields to sirens', () => {
+  const world = createBayshoreWorld();
+  const baseCars = spawnTrafficCars(world, 22);
+  const ext = assignTrafficClasses(baseCars);
+  const distinct = new Set(ext.map((c) => c.vehicleClass));
+  assert.ok(distinct.size >= 5);
+  const target = ext[0];
+  target.sirenActive = false;
+  const res = stepTrafficEcology(ext, target.x + 12, target.z, 35, true, 0.25);
+  assert.ok(target.yieldTimer > 0);
+  assert.equal(target.blinkerDir, 1);
+  assert.equal(res.honkTriggered, true);
+});
+
+test('stepPursuitDirector assigns coordinated squad maneuvers and stealth cooldown multiplier', () => {
+  const director = createPursuitDirector();
+  const pursuit = createInitialPursuitState();
+  pursuit.fsm = 'pursuit';
+  pursuit.heat = 3;
+  const cops = [
+    spawnCopUnit('c1', 'interceptor', 0, 0),
+    spawnCopUnit('c2', 'cruiser', 5, 0),
+    spawnCopUnit('c3', 'cruiser', -5, 0),
+    spawnCopUnit('c4', 'rhino', 10, 0),
+  ];
+  const out = stepPursuitDirector(director, pursuit, cops, true, true, 12, 0.1);
+  assert.equal(out.maneuverChanged, true);
+  assert.ok(director.maneuver !== 'NONE');
+  assert.ok(director.radioCallout && director.radioCallout.includes('DISPATCH'));
+  assert.equal(director.stealthActive, true);
+  assert.ok(out.cooldownMult > 2.0);
+});
+
 
 
 

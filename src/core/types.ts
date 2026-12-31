@@ -21,7 +21,7 @@ export type TimeOfDay = 'day' | 'sunset' | 'night' | 'blackout';
 export type ActiveWeather = 'clear' | 'overcast' | 'rain' | 'storm';
 export type WeatherPreset = ActiveWeather | 'auto';
 
-export type CameraMode = 'chaseNear' | 'chaseFar' | 'hood' | 'bumper' | 'cinematicDrift' | 'garageOrbit';
+export type CameraMode = 'chaseNear' | 'chaseFar' | 'hood' | 'bumper' | 'cockpit' | 'cinematicDrift' | 'garageOrbit';
 
 export type GraphicsQuality = 'auto' | 'low' | 'medium' | 'high';
 
@@ -85,14 +85,51 @@ export interface UpgradeLevels {
 
 export interface WrapLayer {
   id: string;
-  shape: 'stripe' | 'chevron' | 'bolt' | 'block' | 'circle' | 'slash' | 'checkers';
+  shape: 'stripe' | 'chevron' | 'bolt' | 'block' | 'circle' | 'slash' | 'checkers' | 'number' | 'star' | 'wing';
   x: number;       // 0..1 normalized canvas UV
   y: number;       // 0..1
   scale: number;   // 0.1..2.0
   rotation: number; // degrees -180..180
   color: string;
   opacity: number; // 0.1..1
+  finish?: 'gloss' | 'matte' | 'chrome';
+  mirror?: boolean;
+  label?: string;
 }
+
+export type AssistPreset = 'full' | 'sport' | 'off';
+
+export interface VehicleTuning {
+  gearRatios: [number, number, number, number, number, number]; // multipliers 0.7..1.4
+  finalDrive: number;        // 0.8..1.25
+  springStiffness: number;   // 0.7..1.4
+  damperRebound: number;     // 0.7..1.4
+  brakeBiasFront: number;    // 0.45..0.78
+  lsdLock: number;           // 0..1
+  wingAngle: number;         // 0..1 (low drag .. max downforce)
+  assistPreset: AssistPreset;
+}
+
+export interface CornerTelemetry {
+  compression: number; // 0..1
+  tempC: number;       // 20..145
+  wear: number;        // 0..1
+  blown: boolean;
+  aquaplane: number;   // 0..1
+  slipRatio: number;   // -1..1
+}
+
+export type TrafficVehicleClass = 'sedan' | 'boxTruck' | 'bus' | 'van' | 'taxi' | 'ambulance';
+
+export type PursuitManeuver =
+  | 'NONE'
+  | 'PURSUIT_FOLLOW'
+  | 'BOX_IN'
+  | 'ROLLING_ROADBLOCK'
+  | 'PIT_FLANK'
+  | 'INTERCEPT_AMBUSH'
+  | 'HEAVY_RAM'
+  | 'CHOPPER_OVERWATCH';
 
 export interface ExhaustTune {
   basePitch: number;     // 0..1
@@ -124,6 +161,7 @@ export interface VehicleCustomization {
   exhaust: ExhaustTune;
   wraps: WrapLayer[];
   upgrades: UpgradeLevels;
+  tuning?: VehicleTuning;
 }
 
 export interface VehicleSpec {
@@ -237,6 +275,12 @@ export interface VehicleState {
   brakeHeat?: number;        // 0..1 rotor glow intensity
   revLimiterCut?: number;    // >0 when bouncing rev limiter
   shiftClunkTimer?: number;  // >0 after manual/auto shift
+  boostBar?: number;         // 0..2.2 bar turbo manifold pressure
+  intercoolerHeat?: number;  // 0..1 heat soak
+  headerGlow?: number;       // 0..1 exhaust manifold red glow
+  airbrakeActive?: boolean;  // true under high-speed heavy braking
+  corners?: [CornerTelemetry, CornerTelemetry, CornerTelemetry, CornerTelemetry]; // FL, FR, RL, RR
+  damagePanels?: { front: number; rear: number; left: number; right: number; headlightsBroken: boolean };
 }
 
 export type DistrictId = 'downtown' | 'highway' | 'docks' | 'canals' | 'hills';
@@ -711,4 +755,14 @@ export interface HudSnapshot {
   replayCamera?: ReplayCameraMode;
   replayLetterbox?: boolean;
   lastGhostCode?: string | null;
+  boostBar?: number;
+  cornerTemps?: [number, number, number, number];
+  cornerBlown?: [boolean, boolean, boolean, boolean];
+  pursuitManeuver?: PursuitManeuver;
+  radioCallout?: string | null;
+  stealthActive?: boolean;
+  lightsOff?: boolean;
+  audioEnergy?: number;
+  inTunnel?: boolean;
+  assistPreset?: AssistPreset;
 }

@@ -343,18 +343,40 @@ test('weather preset, SFX volume slider, Photo Mode, KeyN radio toast, and live 
     )
     .toBe('rain:0.55');
 
-  // Photo Mode open & exit
+  // World Map tab & activity star counter
+  await page.getByRole('button', { name: /world map/i }).click();
+  await expect(page.getByTestId('world-map-canvas')).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByTestId('map-stars-count')).toBeVisible({ timeout: 10_000 });
+
+  // Photo Mode open, lens/grid/lights controls & exit
   await page.getByRole('button', { name: 'Close Map' }).click();
   await page.getByRole('button', { name: 'Pause Game' }).click();
   await page.getByTestId('open-photo-mode').click();
   await expect(page.getByTestId('exit-photo-mode')).toBeVisible({ timeout: 10_000 });
+  await page.getByTestId('photo-grid-toggle').click();
+  await page.getByRole('button', { name: '85mm' }).click();
+  await page.getByRole('button', { name: 'Dutch' }).click();
+  await page.getByRole('button', { name: /LIGHTS/i }).click();
   await page.getByTestId('exit-photo-mode').click();
   await expect(page.getByRole('button', { name: 'Open City Map' })).toBeVisible({ timeout: 10_000 });
 
-  // Live #ghost= hashchange saves imported ghost code without reload
+  // Fake #ghost= payload must be strictly rejected and NOT stored
   await page.evaluate(() => {
     window.location.hash = 'ghost=G1%3Atest%3A123';
   });
+  await page.waitForTimeout(400);
+  const rejectedGhost = await page.evaluate(() => {
+    const raw = window.localStorage.getItem('streetline_overdrive_save_v1');
+    const parsed = raw ? (JSON.parse(raw) as { bestGhosts?: Record<string, string> }) : null;
+    return parsed?.bestGhosts?.street_circuit ?? '';
+  });
+  expect(rejectedGhost).toBe('');
+
+  // Valid #ghost= hashchange saves imported ghost code without reload
+  const validGhost = 'G1:phantom_x05:1.20:0,0,0,0,0,0,40,0,0,0,80,0,0,0,120,0';
+  await page.evaluate((g) => {
+    window.location.hash = `ghost=${encodeURIComponent(g)}`;
+  }, validGhost);
   await expect
     .poll(
       async () =>
@@ -365,7 +387,7 @@ test('weather preset, SFX volume slider, Photo Mode, KeyN radio toast, and live 
         }),
       { timeout: 10_000 }
     )
-    .toBe('G1:test:123');
+    .toBe(validGhost);
 
   expect(errors).toEqual([]);
 });

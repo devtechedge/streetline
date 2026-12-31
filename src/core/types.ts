@@ -473,6 +473,9 @@ export interface ModeResultSummary {
   sideBetOutcome?: string;
   sideBetPayout?: number;
   photoFinish?: boolean;
+  photoFinishMarginSec?: number;
+  lastGhostCode?: string | null;
+  copRankXpEarned?: number;
   isQualifier?: boolean;
   isGrand?: boolean;
   grandStage?: number;
@@ -553,6 +556,8 @@ export interface ContractDef {
   claimable?: boolean;
 }
 
+export type ReplayCameraMode = 'chase' | 'heli' | 'trackside' | 'hood';
+
 export interface PhotoModeState {
   active: boolean;
   fov: number;
@@ -561,6 +566,8 @@ export interface PhotoModeState {
   vignette: boolean;
   letterbox: boolean;
   hideUi: boolean;
+  grid?: boolean;
+  headlights?: boolean;
 }
 
 export interface GameSettings {
@@ -601,6 +608,7 @@ export interface SaveDataV1 {
   contractsDayKey?: number;
   rivalStats?: Record<string, RivalStatRecord>;
   bestActivityStars?: Record<string, number>; // activityId -> 1..3 stars
+  bestActivityScores?: Record<string, number>; // activityId -> PB mph/drift pts
   extractedHotRides?: string[];
   copRankXp?: number;
   speedPassXp: number;
@@ -687,6 +695,12 @@ export interface HudSnapshot {
   splitDeltaSec?: number | null;
   lookBack?: boolean;
   copRank?: number;
+  copRankXp?: number;
+  totalActivityStars?: number;
+  totalActivityMaxStars?: number;
+  driftZoneLabel?: string | null;
+  driftZoneScore?: number;
+  driftZoneTarget?: number;
   touchSensitivity?: number;
   photoModeActive?: boolean;
   replayActive?: boolean;
@@ -694,5 +708,7 @@ export interface HudSnapshot {
   replaySpeed?: number;
   replayProgress?: number;
   replayDuration?: number;
+  replayCamera?: ReplayCameraMode;
+  replayLetterbox?: boolean;
   lastGhostCode?: string | null;
 }

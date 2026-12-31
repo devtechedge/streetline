@@ -10,6 +10,8 @@ interface PhotoModeOverlayProps {
   exposureBias: number;
   vignette: boolean;
   letterbox: boolean;
+  grid: boolean;
+  headlights: boolean;
   timeOfDay: TimeOfDay;
   weather: WeatherPreset;
   onOrbit: (dx: number, dy: number) => void;
@@ -20,6 +22,8 @@ interface PhotoModeOverlayProps {
     exposureBias?: number;
     vignette?: boolean;
     letterbox?: boolean;
+    grid?: boolean;
+    headlights?: boolean;
   }) => void;
   onTimeOfDay: (tod: TimeOfDay) => void;
   onWeather: (weather: WeatherPreset) => void;
@@ -33,6 +37,8 @@ export function PhotoModeOverlay({
   exposureBias,
   vignette,
   letterbox,
+  grid,
+  headlights,
   timeOfDay,
   weather,
   onOrbit,
@@ -92,6 +98,14 @@ export function PhotoModeOverlay({
           <div className="pointer-events-none fixed inset-x-0 top-0 h-14 bg-black" />
           <div className="pointer-events-none fixed inset-x-0 bottom-0 h-14 bg-black" />
         </>
+      )}
+      {grid && (
+        <div className="pointer-events-none fixed inset-0">
+          <div className="absolute inset-y-0 left-1/3 w-px bg-white/30" />
+          <div className="absolute inset-y-0 left-2/3 w-px bg-white/30" />
+          <div className="absolute inset-x-0 top-1/3 h-px bg-white/30" />
+          <div className="absolute inset-x-0 top-2/3 h-px bg-white/30" />
+        </div>
       )}
 
       {/* Top minimal bar */}
@@ -218,6 +232,27 @@ export function PhotoModeOverlay({
               </button>
             ))}
           </div>
+          <div className="flex items-center gap-1">
+            {([
+              { label: '24mm', fov: 68, tiltDeg: 0 },
+              { label: '35mm', fov: 50, tiltDeg: 0 },
+              { label: '85mm', fov: 28, tiltDeg: 0 },
+              { label: 'Dutch', fov: 44, tiltDeg: -10 },
+            ]).map((preset) => (
+              <button
+                key={preset.label}
+                type="button"
+                onClick={() => onPatch({ fov: preset.fov, tiltDeg: preset.tiltDeg })}
+                className={`px-1.5 py-1 border cursor-pointer ${
+                  Math.abs(fov - preset.fov) < 2 && Math.abs(tiltDeg - preset.tiltDeg) < 2
+                    ? 'border-[#00f0ff] text-[#00f0ff]'
+                    : 'border-white/20 text-slate-300 hover:text-white'
+                }`}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
           <div className="flex items-center gap-1.5">
             <button
               type="button"
@@ -235,8 +270,23 @@ export function PhotoModeOverlay({
             </button>
             <button
               type="button"
+              data-testid="photo-grid-toggle"
+              onClick={() => onPatch({ grid: !grid })}
+              className={`px-2 py-1 border cursor-pointer ${grid ? 'border-[#f5d000] text-[#f5d000]' : 'border-white/20 text-slate-300'}`}
+            >
+              GRID
+            </button>
+            <button
+              type="button"
+              onClick={() => onPatch({ headlights: !headlights })}
+              className={`px-2 py-1 border cursor-pointer ${headlights ? 'border-[#f5d000] text-[#f5d000]' : 'border-white/20 text-slate-300'}`}
+            >
+              LIGHTS
+            </button>
+            <button
+              type="button"
               aria-label="Reset photo lens"
-              onClick={() => onPatch({ fov: 44, tiltDeg: 0, exposureBias: 0, vignette: true, letterbox: false })}
+              onClick={() => onPatch({ fov: 44, tiltDeg: 0, exposureBias: 0, vignette: true, letterbox: false, grid: false, headlights: true })}
               className="p-1 border border-white/20 text-slate-300 hover:text-white cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />

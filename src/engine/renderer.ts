@@ -182,6 +182,10 @@ export class StreetlineRenderer {
   private readonly envCache = new Map<TimeOfDay, THREE.Texture>();
   private envTexture: THREE.Texture | null = null;
   private elapsedTime = 0;
+  private lightningGroup: THREE.Group;
+  private lightningMat: THREE.LineBasicMaterial;
+  private lightningTimer = 0;
+  private targetCloudDensity = 0.45;
 
   // Per-district atmospheric grading & user toggles
   private currentDistrict: DistrictId = 'downtown';
@@ -269,6 +273,7 @@ export class StreetlineRenderer {
         uCloudTint: { value: new THREE.Color('#362742') },
         uCloudLit: { value: new THREE.Color('#ffaa6b') },
         uStarIntensity: { value: 0.25 },
+        uCloudDensity: { value: 0.45 },
         uTime: { value: 0 },
       },
       vertexShader: `
@@ -289,6 +294,7 @@ export class StreetlineRenderer {
         uniform vec3 uCloudTint;
         uniform vec3 uCloudLit;
         uniform float uStarIntensity;
+        uniform float uCloudDensity;
         uniform float uTime;
         varying vec3 vWorldDir;
 
@@ -344,11 +350,16 @@ export class StreetlineRenderer {
             cloudUv += vec2(uTime * 0.008, uTime * 0.003);
             float c1 = fbm(cloudUv);
             float c2 = fbm(cloudUv * 2.1 - vec2(uTime * 0.012, 0.0));
-            float cloudMask = smoothstep(0.46, 0.78, c1 * 0.72 + c2 * 0.28);
+            float lowEdge = mix(0.54, 0.24, clamp(uCloudDensity, 0.0, 1.0));
+            float highEdge = mix(0.84, 0.62, clamp(uCloudDensity, 0.0, 1.0));
+            float cloudMask = smoothstep(lowEdge, highEdge, c1 * 0.72 + c2 * 0.28);
             cloudMask *= smoothstep(0.02, 0.16, dir.y) * smoothstep(0.95, 0.42, dir.y);
-            float litFactor = 0.25 + 0.75 * pow(sunDot, 2.2) + (1.0 - smoothstep(0.04, 0.35, dir.y)) * 0.4;
-            vec3 cloudCol = mix(uCloudTint, uCloudLit, clamp(litFactor, 0.0, 1.0));
-            sky = mix(sky, cloudCol, cloudMask * 0.76);
+            float litFactor = (0.25 + 0.75 * pow(sunDot, 2.2) + (1.0 - smoothstep(0.04, 0.35, dir.y)) * 0.4) * (1.0 - uCloudDensity * 0.52);
+            vec3 stormDark = mix(uCloudTint, vec3(0.07, 0.10, 0.16), smoothstep(0.55, 0.95, uCloudDensity));
+            vec3 cloudCol = mix(stormDark, uCloudLit, clamp(litFactor, 0.0, 1.0));
+            float cloudAlpha = mix(0.68, 0.96, clamp(uCloudDensity, 0.0, 1.0));
+            sky = mix(sky, cloudCol, cloudMask * cloudAlpha);
+            sky *= (1.0 - smoothstep(0.6, 0.98, uCloudDensity) * 0.28);
           }
 
           // Round soft twinkling stars at dusk / night (no square pixel cells!)
@@ -378,6 +389,18 @@ export class StreetlineRenderer {
     this.skyMesh.frustumCulled = false;
     this.skyMesh.renderOrder = -10;
     this.scene.add(this.skyMesh);
+
+    // 3D branching lightning bolt over Bayshore Bay synced to storm thunderclaps
+    this.lightningGroup = new THREE.Group();
+    this.lightningMat = new THREE.LineBasicMaterial({
+      color: '#dceeff',
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.lightningGroup.visible = false;
+    this.scene.add(this.lightningGroup);
 
     // Balanced cinematic 3-point lighting rig (NO blown-out neon cyan glare!)
     this.hemiLight = new THREE.HemisphereLight('#9880b8', '#1a1c26', 0.85);
@@ -663,14 +686,59 @@ export class StreetlineRenderer {
     this.scene.environment = cached;
   }
 
-  public applyWeatherAtmosphere(fogMultiplier: number, lightningFlash: number): void {
+  public applyWeatherAtmosphere(fogMultiplier: number, lightningFlash: number, cloudDensity = 0.45): void {
     const p = getSkyPalette(this.currentTimeOfDay);
     const fog = this.scene.fog as THREE.FogExp2;
     fog.density = p.fogDensity * Math.max(0.8, Math.min(2.4, fogMultiplier));
     const flash = Math.max(0, Math.min(1, lightningFlash));
+    this.targetCloudDensity = Math.max(0, Math.min(1, cloudDensity));
     this.hemiLight.intensity = p.hemiInt + flash * 1.4;
     this.keyLight.intensity = p.keyInt + flash * 2.2;
     this.renderer.toneMappingExposure = p.exposure + flash * 0.16;
+  }
+
+  public triggerLightningBolt(px: number, pz: number): void {
+    // Clear previous segments cleanly
+    while (this.lightningGroup.children.length > 0) {
+      const child = this.lightningGroup.children.pop() as THREE.Line;
+      child.geometry.dispose();
+    }
+    const angle = -Math.PI * 0.5 + (Math.random() - 0.5) * 1.1;
+    const dist = 620 + Math.random() * 280;
+    const bx = px + Math.cos(angle) * dist;
+    const bz = pz + Math.sin(angle) * dist;
+    const pts: THREE.Vector3[] = [];
+    let cx = bx;
+    let cz = bz;
+    let cy = 390;
+    pts.push(new THREE.Vector3(cx, cy, cz));
+    const steps = 11;
+    for (let i = 1; i <= steps; i++) {
+      cy = 390 * (1 - i / steps);
+      cx += (Math.random() - 0.5) * 44;
+      cz += (Math.random() - 0.5) * 44;
+      pts.push(new THREE.Vector3(cx, cy, cz));
+    }
+    this.lightningGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), this.lightningMat));
+    // Add two secondary fork branches
+    for (let b = 0; b < 2; b++) {
+      const idx = 2 + Math.floor(Math.random() * 5);
+      const origin = pts[idx].clone();
+      const bPts = [origin];
+      let fx = origin.x;
+      let fy = origin.y;
+      let fz = origin.z;
+      for (let j = 1; j <= 4; j++) {
+        fx += (Math.random() - 0.5) * 52 + (b === 0 ? 18 : -18);
+        fy -= 46;
+        fz += (Math.random() - 0.5) * 32;
+        bPts.push(new THREE.Vector3(fx, Math.max(0, fy), fz));
+      }
+      this.lightningGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(bPts), this.lightningMat));
+    }
+    this.lightningTimer = 0.34;
+    this.lightningMat.opacity = 1.0;
+    this.lightningGroup.visible = true;
   }
 
   public setPhotoExposureBias(bias: number): void {
@@ -718,7 +786,19 @@ export class StreetlineRenderer {
   ): void {
     this.elapsedTime += dt;
     this.skyMat.uniforms.uTime.value = this.elapsedTime;
+    this.skyMat.uniforms.uCloudDensity.value = THREE.MathUtils.damp(
+      this.skyMat.uniforms.uCloudDensity.value as number,
+      this.targetCloudDensity,
+      1.8,
+      dt
+    );
     this.skyMesh.position.set(px, 0, pz);
+    if (this.lightningTimer > 0) {
+      this.lightningTimer = Math.max(0, this.lightningTimer - dt);
+      const t = this.lightningTimer / 0.34;
+      this.lightningMat.opacity = t * (0.65 + 0.35 * Math.sin(t * 28));
+      if (this.lightningTimer <= 0) this.lightningGroup.visible = false;
+    }
 
     // Smooth per-district color grading & velocity/burst/danger shader uniforms
     if (this.gradingPass) {

@@ -10,6 +10,7 @@ import {
   sampleGhostAt,
   stepGhostRecorder,
 } from '../core/ghost';
+import { computeSplitDeltaSec } from '../core/activities';
 import { ModeResultSummary, SaveDataV1 } from '../core/types';
 import { buildVehicleMesh, getSharedVehicleTextures } from './carMesh';
 import { disposeObject3D } from './dispose';
@@ -21,15 +22,35 @@ export class GhostManager {
   private playbackGhost: GhostTrack | null = null;
   private ghostMesh: THREE.Group | null = null;
   private holoMat: THREE.MeshBasicMaterial | null = null;
+  private lastEncodedCode: string | null = null;
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
+  }
+
+  public getPlaybackTrack(): GhostTrack | null {
+    return this.playbackGhost;
+  }
+
+  public getLastEncodedCode(): string | null {
+    return this.lastEncodedCode;
+  }
+
+  public getSplitDeltaSec(elapsedSec: number, px: number, pz: number): number | null {
+    if (!this.playbackGhost) return null;
+    return computeSplitDeltaSec(this.playbackGhost, elapsedSec, px, pz);
+  }
+
+  public setImportedTrack(track: GhostTrack): void {
+    this.playbackGhost = track;
+    this.rebuildGhostMesh(track);
   }
 
   public clear(): void {
     this.ghostKey = null;
     this.ghostRecorder = null;
     this.playbackGhost = null;
+    this.lastEncodedCode = null;
     if (this.ghostMesh) {
       this.scene.remove(this.ghostMesh);
       disposeObject3D(this.ghostMesh, { skipTextures: getSharedVehicleTextures() });
@@ -50,6 +71,19 @@ export class GhostManager {
     const decoded = raw ? decodeGhost(raw) : null;
     this.playbackGhost = decoded;
     if (!decoded) return;
+    this.rebuildGhostMesh(decoded);
+  }
+
+  private rebuildGhostMesh(decoded: GhostTrack): void {
+    if (this.ghostMesh) {
+      this.scene.remove(this.ghostMesh);
+      disposeObject3D(this.ghostMesh, { skipTextures: getSharedVehicleTextures() });
+      this.ghostMesh = null;
+    }
+    if (this.holoMat) {
+      this.holoMat.dispose();
+      this.holoMat = null;
+    }
 
     const spec = getVehicleSpec(decoded.vehicleId);
     const cust = createDefaultCustomization(spec);
@@ -131,10 +165,12 @@ export class GhostManager {
     }
   }
 
-  public persistIfBetter(summary: ModeResultSummary, save: SaveDataV1): void {
-    if (!this.ghostKey || !this.ghostRecorder) return;
+  public persistIfBetter(summary: ModeResultSummary, save: SaveDataV1): string | null {
+    if (!this.ghostKey || !this.ghostRecorder) return null;
     const recorded = finalizeGhost(this.ghostRecorder);
-    if (!recorded) return;
+    if (!recorded) return null;
+    const encoded = encodeGhost(recorded);
+    this.lastEncodedCode = encoded;
     const prev = this.playbackGhost;
     const isScoreMode = summary.mode === 'driftPro';
     const prevBestScore = save.bestScores[summary.mode] ?? 0;
@@ -144,8 +180,9 @@ export class GhostManager {
         ? (summary.score ?? 0) >= prevBestScore
         : summary.won && summary.timeSec < prev.timeSec);
     if (better) {
-      save.bestGhosts = { ...(save.bestGhosts ?? {}), [this.ghostKey]: encodeGhost(recorded) };
+      save.bestGhosts = { ...(save.bestGhosts ?? {}), [this.ghostKey]: encoded };
     }
+    return encoded;
   }
 
   public dispose(): void {

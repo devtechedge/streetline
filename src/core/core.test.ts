@@ -42,6 +42,7 @@ import {
   stepWeather,
 } from './weather';
 import {
+  REPLAY_MAX_ACTORS,
   REPLAY_MAX_FRAMES,
   clearReplayBuffer,
   createReplayBuffer,
@@ -49,6 +50,13 @@ import {
   sampleReplayAt,
   stepReplayRecorder,
 } from './replay';
+import {
+  computeSplitDeltaSec,
+  createDriftZoneTracker,
+  findFastTravelPose,
+  getCopRankPerks,
+  stepDriftZoneActivity,
+} from './activities';
 import {
   createEmptyInput,
   createInitialPursuitState,
@@ -1298,5 +1306,104 @@ test('cop rank XP, activity stars, and extracted Hot Rides persist with backward
   assert.equal(migrated.settings.weather, 'clear');
   assert.equal(migrated.settings.touchSensitivity, 1);
 });
+
+test('decodeGhost strictly rejects fake or malformed G1 payloads', () => {
+  assert.equal(decodeGhost('G1:test:123'), null);
+  assert.equal(decodeGhost('G1:not_valid_json'), null);
+  assert.equal(decodeGhost(''), null);
+  assert.equal(decodeGhost('G2:abc'), null);
+  assert.equal(decodeGhost('G1:solara_sc:-5:0,0,0,0,0,0,10,0,0,0,20,0'), null);
+  assert.equal(decodeGhost('G1:solara_sc:2.00:0,0,0,0'), null);
+});
+
+test('computeSplitDeltaSec returns negative when ahead, positive when behind, null when off-track', () => {
+  const rec = createGhostRecorder('phantom_x05');
+  for (let i = 0; i < 40; i++) {
+    stepGhostRecorder(rec, 0, 0, i * 4, 0, 0.1);
+  }
+  const track = finalizeGhost(rec);
+  assert.ok(track);
+  // At elapsed 1.8s, being at z=80 (ghost was there at 2.0s) => -0.2s ahead
+  const ahead = computeSplitDeltaSec(track, 1.8, 0, 80);
+  assert.ok(ahead !== null && ahead < 0, `expected negative delta, got ${ahead}`);
+  // At elapsed 2.2s, being at z=80 => +0.2s behind
+  const behind = computeSplitDeltaSec(track, 2.2, 0, 80);
+  assert.ok(behind !== null && behind > 0, `expected positive delta, got ${behind}`);
+  // Far off-track => null
+  assert.equal(computeSplitDeltaSec(track, 2.0, 500, 500), null);
+  // Null track => null
+  assert.equal(computeSplitDeltaSec(null, 2.0, 0, 80), null);
+});
+
+test('stepDriftZoneActivity accumulates drift points inside a zone and awards stars on exit', () => {
+  const world = createBayshoreWorld();
+  const zone = world.activities.find((a) => a.kind === 'driftZone');
+  assert.ok(zone);
+  const tracker = createDriftZoneTracker();
+  let lastScore = 0;
+  for (let i = 0; i < 180; i++) {
+    const res = stepDriftZoneActivity(tracker, world.activities, zone.x, zone.z, 32, 34, true, 1 / 60);
+    assert.equal(res.completed, false);
+    lastScore = res.score;
+  }
+  assert.ok(lastScore > 500, `expected accumulated drift score > 500, got ${lastScore}`);
+
+  // Exit zone past 0.65s grace timer
+  let finalRes = stepDriftZoneActivity(tracker, world.activities, zone.x + 5000, zone.z + 5000, 10, 0, false, 0.3);
+  assert.equal(finalRes.completed, false);
+  finalRes = stepDriftZoneActivity(tracker, world.activities, zone.x + 5000, zone.z + 5000, 10, 0, false, 0.5);
+  assert.equal(finalRes.completed, true);
+  assert.equal(finalRes.activity?.id, zone.id);
+  assert.ok(finalRes.stars >= 1 && finalRes.stars <= 3);
+});
+
+test('getCopRankPerks scales EMP and spike cooldowns across patrol ranks', () => {
+  const r1 = getCopRankPerks(1);
+  const r3 = getCopRankPerks(3);
+  const r5 = getCopRankPerks(5);
+  const r8 = getCopRankPerks(8);
+  assert.equal(r1.badge, 'PATROL');
+  assert.equal(r1.empCooldownMult, 1);
+  assert.equal(r3.badge, 'SERGEANT');
+  assert.ok(r3.empCooldownMult < r1.empCooldownMult);
+  assert.equal(r5.badge, 'CAPTAIN');
+  assert.ok(r5.empCooldownMult < r3.empCooldownMult);
+  assert.equal(r8.badge, 'COMMANDER');
+  assert.ok(r8.spikeCooldownMult < r5.spikeCooldownMult);
+});
+
+test('findFastTravelPose snaps coordinates cleanly onto a Bayshore road lane', () => {
+  const world = createBayshoreWorld();
+  const act = world.activities[0];
+  const pose = findFastTravelPose(world, act.x, act.z);
+  assert.ok(Number.isFinite(pose.x) && Number.isFinite(pose.z) && Number.isFinite(pose.heading));
+  const distToAct = Math.hypot(pose.x - act.x, pose.z - act.z);
+  assert.ok(distToAct < 260, `expected snapped pose near activity, got ${distToAct}m`);
+});
+
+test('multi-actor replay buffer records and interpolates up to REPLAY_MAX_ACTORS cleanly', () => {
+  const buf = createReplayBuffer();
+  for (let i = 0; i < 6; i++) {
+    stepReplayRecorder(buf, 0.055, (slot) => {
+      slot.player.active = true;
+      slot.player.kind = 0;
+      slot.player.x = i * 2;
+      slot.player.z = i * 10;
+      for (let a = 0; a < REPLAY_MAX_ACTORS; a++) {
+        slot.actors[a].active = true;
+        slot.actors[a].kind = a % 2 === 0 ? 1 : 2;
+        slot.actors[a].x = a * 4 + i;
+        slot.actors[a].z = i * 8;
+      }
+    });
+  }
+  const out = createReplayBuffer().frames[0];
+  assert.equal(sampleReplayAt(buf, 0.5, out), true);
+  assert.equal(out.player.active, true);
+  assert.equal(out.actors[0].active, true);
+  assert.equal(out.actors[REPLAY_MAX_ACTORS - 1].kind, 2);
+  assert.ok(out.actors[0].x > 0 && out.actors[0].x < 6);
+});
+
 
 

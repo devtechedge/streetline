@@ -1,9 +1,11 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { X, Flag, Flame, Shield, Sun, Sunset, Moon, Zap, Trophy, CheckCircle2, Settings, RotateCcw, Gamepad2 } from 'lucide-react';
+import { X, Flag, Flame, Shield, Sun, Sunset, Moon, Zap, Trophy, CheckCircle2, Settings, RotateCcw, Gamepad2, Map as MapIcon, Star } from 'lucide-react';
 import { GameModeId, GraphicsQuality, HotPursuitRole, RadioStationId, SaveDataV1, TimeOfDay, WeatherPreset } from '../core/types';
-import { RIVAL_SIDE_BETS, claimContract, claimSpeedPassTier, getSpeedPassReward, hasBeatenAllRivals, startNewSeason } from '../core/economy';
+import { COP_XP_PER_RANK, RIVAL_SIDE_BETS, claimContract, claimSpeedPassTier, getCopRankFromXp, getSpeedPassReward, hasBeatenAllRivals, startNewSeason } from '../core/economy';
+import { getCopRankPerks } from '../core/activities';
+import { BayshoreWorld } from '../core/world';
 import {
   GAMEPAD_ACTIONS,
   GamepadAction,
@@ -15,11 +17,17 @@ import {
   saveGamepadBindings,
 } from '../core/gamepad';
 import { ThemeToggle } from './ThemeToggle';
+import { WorldMapCanvas } from './WorldMapCanvas';
 
-type MapTab = 'events' | 'contracts' | 'pass' | 'settings';
+type MapTab = 'events' | 'world' | 'contracts' | 'pass' | 'settings';
 
 interface MapOverlayProps {
   save: SaveDataV1;
+  world?: BayshoreWorld | null;
+  playerX?: number;
+  playerZ?: number;
+  playerHeading?: number;
+  onFastTravel?: (x: number, z: number) => void;
   onLaunchMode: (
     mode: GameModeId,
     options?: {
@@ -38,7 +46,20 @@ interface MapOverlayProps {
   onClose: () => void;
 }
 
-export function MapOverlay({ save, onLaunchMode, onUpdateSave, onResetSave, onGamepadBindingsChange, onImportGhostCode, onClose }: MapOverlayProps) {
+export function MapOverlay({
+  save,
+  world,
+  playerX = 0,
+  playerZ = 42,
+  playerHeading = 0,
+  onFastTravel,
+  onLaunchMode,
+  onUpdateSave,
+  onResetSave,
+  onGamepadBindingsChange,
+  onImportGhostCode,
+  onClose,
+}: MapOverlayProps) {
   const [tab, setTab] = useState<MapTab>('events');
   const [selectedBet, setSelectedBet] = useState<string>('');
   const [hpRole, setHpRole] = useState<HotPursuitRole>(save.hotPursuitRole);
@@ -190,6 +211,7 @@ export function MapOverlay({ save, onLaunchMode, onUpdateSave, onResetSave, onGa
         <div className="flex flex-wrap items-center gap-1 px-3 sm:px-5 py-2 border-b border-white/10 bg-black/30">
           {[
             { id: 'events' as MapTab, label: '7 Modes & Races', shortLabel: 'Events', icon: Flag },
+            ...(world ? [{ id: 'world' as MapTab, label: 'World Map', shortLabel: 'Map', icon: MapIcon }] : []),
             { id: 'contracts' as MapTab, label: 'Contracts', shortLabel: 'Contracts', icon: CheckCircle2 },
             { id: 'pass' as MapTab, label: `Speed Pass T${save.speedPassTier}`, shortLabel: `Pass T${save.speedPassTier}`, icon: Trophy },
             { id: 'settings' as MapTab, label: 'Settings', shortLabel: 'Settings', icon: Settings },
@@ -240,8 +262,66 @@ export function MapOverlay({ save, onLaunchMode, onUpdateSave, onResetSave, onGa
 
         {/* Body */}
         <div className="p-5 overflow-y-auto sl-scroll flex-1">
+          {tab === 'world' && world && (
+            <WorldMapCanvas
+              world={world}
+              save={save}
+              playerX={playerX}
+              playerZ={playerZ}
+              playerHeading={playerHeading}
+              onFastTravel={(x, z) => {
+                onFastTravel?.(x, z);
+                onClose();
+              }}
+            />
+          )}
+
           {tab === 'events' && (
             <div className="space-y-4">
+              {/* Career Progress Strip: Cop Rank, Activity Stars & Extracted Hot Rides */}
+              {(() => {
+                const copRank = getCopRankFromXp(save.copRankXp);
+                const copXpInto = (save.copRankXp ?? 0) % COP_XP_PER_RANK;
+                const perks = getCopRankPerks(copRank);
+                const starValues = Object.values(save.bestActivityStars ?? {});
+                const totalStars = starValues.reduce((acc, v) => acc + Math.max(0, Math.min(3, v)), 0);
+                const maxStars = world ? world.activities.filter((a) => a.kind === 'speedTrap' || a.kind === 'driftZone').length * 3 : 54;
+                const vaulted = save.extractedHotRides?.length ?? 0;
+                return (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] font-telemetry">
+                    <div className="bg-black/45 border border-[#00f0ff]/30 px-3 py-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[#00f0ff] font-display uppercase">Cop Rank {copRank}</span>
+                        <span className="text-slate-400">{copXpInto}/{COP_XP_PER_RANK} XP</span>
+                      </div>
+                      <div className="h-1 bg-white/10 mt-1">
+                        <div className="h-full bg-[#00f0ff]" style={{ width: `${(copXpInto / COP_XP_PER_RANK) * 100}%` }} />
+                      </div>
+                      <div className="text-[9px] text-[#10b981] mt-1">
+                        {perks.badge}{perks.empCooldownMult < 1 ? ` · EMP -${Math.round((1 - perks.empCooldownMult) * 100)}% CD` : ''}
+                      </div>
+                    </div>
+                    <div className="bg-black/45 border border-[#f5d000]/30 px-3 py-2 flex items-center justify-between">
+                      <div>
+                        <div className="text-[#f5d000] font-display uppercase flex items-center gap-1">
+                          <Star className="w-3.5 h-3.5 fill-[#f5d000]" /> Activity Stars
+                        </div>
+                        <div className="text-[9px] text-slate-400">Speed Traps & Drift Zones</div>
+                      </div>
+                      <span className="text-base font-bold text-white" data-testid="map-stars-count">
+                        {totalStars}/{maxStars}
+                      </span>
+                    </div>
+                    <div className="bg-black/45 border border-[#ff2e93]/30 px-3 py-2 flex items-center justify-between">
+                      <div>
+                        <div className="text-[#ff2e93] font-display uppercase">Vaulted Rides</div>
+                        <div className="text-[9px] text-slate-400">Lockdown Extractions</div>
+                      </div>
+                      <span className="text-base font-bold text-white">{vaulted}</span>
+                    </div>
+                  </div>
+                );
+              })()}
               {/* Career Qualifier / Week 4 The Grand Finale Banner */}
               <div className="flex flex-wrap items-center justify-between gap-3 bg-gradient-to-r from-[#f5d000]/15 via-black/50 to-[#ff1f5a]/15 p-3 border border-[#f5d000]/35 text-xs font-telemetry">
                 <div>

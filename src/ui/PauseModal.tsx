@@ -175,6 +175,26 @@ interface ResultModalProps {
 }
 
 export function ResultModal({ summary, onPlayAgain, onFreeRoam, onGarage, onMap }: ResultModalProps) {
+  const [ghostCopied, setGhostCopied] = useState('');
+
+  const handleCopyGhost = (asUrl: boolean) => {
+    if (!summary.lastGhostCode) return;
+    const text = asUrl
+      ? `${window.location.origin}${window.location.pathname}#ghost=${encodeURIComponent(summary.lastGhostCode)}`
+      : summary.lastGhostCode;
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard
+        .writeText(text)
+        .then(() => setGhostCopied(asUrl ? 'Copied #ghost= URL!' : 'Copied G1: code!'))
+        .catch(() => setGhostCopied('Clipboard blocked — copy manually'));
+    } else {
+      setGhostCopied(asUrl ? 'Hash ready in URL bar' : 'Ready to share');
+    }
+    if (asUrl) {
+      window.location.hash = `ghost=${encodeURIComponent(summary.lastGhostCode)}`;
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/72 p-4">
       <div className="hud-panel w-full max-w-md max-h-[90vh] overflow-y-auto sl-scroll p-6">
@@ -196,12 +216,22 @@ export function ResultModal({ summary, onPlayAgain, onFreeRoam, onGarage, onMap 
           </div>
         </div>
 
-        <p className="text-sm text-slate-200 mb-5">{summary.reason}</p>
+        <p className="text-sm text-slate-200 mb-3">{summary.reason}</p>
+        {summary.photoFinish && summary.photoFinishMarginSec !== undefined && (
+          <div className="mb-3 px-2.5 py-1 bg-[#f5d000]/15 border border-[#f5d000]/50 text-[11px] font-telemetry text-[#f5d000] uppercase">
+            Photo Finish Margin · {summary.photoFinishMarginSec.toFixed(2)}s
+          </div>
+        )}
         {summary.sideBetOutcome && (
-          <p className="text-xs font-telemetry text-[#00f0ff] mb-4">{summary.sideBetOutcome}</p>
+          <p className="text-xs font-telemetry text-[#00f0ff] mb-3">{summary.sideBetOutcome}</p>
+        )}
+        {summary.copRankXpEarned !== undefined && summary.copRankXpEarned > 0 && (
+          <p className="text-xs font-telemetry text-[#38bdf8] mb-3">
+            +{summary.copRankXpEarned} Cop Rank XP Earned
+          </p>
         )}
 
-        <div className="grid grid-cols-3 gap-2.5 mb-5 text-center font-telemetry">
+        <div className="grid grid-cols-3 gap-2.5 mb-4 text-center font-telemetry">
           <div className="bg-black/45 p-3 border border-white/10">
             <div className="text-[10px] text-slate-400">CASH</div>
             <div className="text-lg font-bold text-[#10b981]">
@@ -221,6 +251,30 @@ export function ResultModal({ summary, onPlayAgain, onFreeRoam, onGarage, onMap 
             </div>
           </div>
         </div>
+
+        {summary.lastGhostCode && (
+          <div className="mb-4 flex flex-col gap-1.5">
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => handleCopyGhost(false)}
+                className="py-1.5 bg-black/50 border border-[#00f0ff]/45 text-[#00f0ff] hover:bg-[#00f0ff] hover:text-[#0c0e12] text-[10px] font-display uppercase cursor-pointer"
+              >
+                Copy Ghost Code
+              </button>
+              <button
+                type="button"
+                onClick={() => handleCopyGhost(true)}
+                className="py-1.5 bg-black/50 border border-[#f5d000]/45 text-[#f5d000] hover:bg-[#f5d000] hover:text-[#0c0e12] text-[10px] font-display uppercase cursor-pointer"
+              >
+                Share #ghost= URL
+              </button>
+            </div>
+            {ghostCopied && (
+              <div className="text-[10px] font-telemetry text-[#10b981] text-center">{ghostCopied}</div>
+            )}
+          </div>
+        )}
 
         <div className="flex flex-col gap-2.5">
           <button

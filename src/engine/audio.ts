@@ -103,6 +103,14 @@ export class ProceduralAudioEngine {
   private surfaceFilter: BiquadFilterNode | null = null;
   private surfaceGain: GainNode | null = null;
 
+  // Continuous rain/storm noise bed & wet tire-hiss spray loop
+  private rainSource: AudioBufferSourceNode | null = null;
+  private rainFilter: BiquadFilterNode | null = null;
+  private rainGain: GainNode | null = null;
+  private spraySource: AudioBufferSourceNode | null = null;
+  private sprayFilter: BiquadFilterNode | null = null;
+  private sprayGain: GainNode | null = null;
+
   // Spatial Doppler police siren with StereoPannerNode
   private sirenOsc: OscillatorNode | null = null;
   private sirenGain: GainNode | null = null;
@@ -300,6 +308,35 @@ export class ProceduralAudioEngine {
       this.surfaceFilter.connect(this.surfaceGain);
       this.surfaceGain.connect(this.sfxGain);
       this.surfaceSource.start();
+
+      // Continuous rain / wind ambience bed muffled under bridges/overpasses
+      this.rainSource = ctx.createBufferSource();
+      this.rainSource.buffer = this.noiseBuffer;
+      this.rainSource.loop = true;
+      this.rainFilter = ctx.createBiquadFilter();
+      this.rainFilter.type = 'bandpass';
+      this.rainFilter.frequency.value = 1850;
+      this.rainFilter.Q.value = 0.55;
+      this.rainGain = ctx.createGain();
+      this.rainGain.gain.value = 0;
+      this.rainSource.connect(this.rainFilter);
+      this.rainFilter.connect(this.rainGain);
+      this.rainGain.connect(this.sfxGain);
+      this.rainSource.start();
+
+      // Wet tire-hiss road spray loop scaled by surface wetness and speed
+      this.spraySource = ctx.createBufferSource();
+      this.spraySource.buffer = this.noiseBuffer;
+      this.spraySource.loop = true;
+      this.sprayFilter = ctx.createBiquadFilter();
+      this.sprayFilter.type = 'highpass';
+      this.sprayFilter.frequency.value = 2600;
+      this.sprayGain = ctx.createGain();
+      this.sprayGain.gain.value = 0;
+      this.spraySource.connect(this.sprayFilter);
+      this.sprayFilter.connect(this.sprayGain);
+      this.sprayGain.connect(this.sfxGain);
+      this.spraySource.start();
 
       // Spatial Doppler police siren synth with StereoPannerNode
       this.sirenOsc = ctx.createOscillator();
@@ -738,22 +775,6 @@ export class ProceduralAudioEngine {
     });
   }
 
-  public playShiftClunk(): void {
-    if (!this.ctx || !this.sfxGain || this.muted) return;
-    const now = this.ctx.currentTime;
-    const o = this.ctx.createOscillator();
-    const g = this.ctx.createGain();
-    o.type = 'triangle';
-    o.frequency.setValueAtTime(185, now);
-    o.frequency.exponentialRampToValueAtTime(52, now + 0.065);
-    g.gain.setValueAtTime(0.14, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
-    o.connect(g);
-    g.connect(this.sfxGain);
-    o.start(now);
-    o.stop(now + 0.085);
-  }
-
   public playTelegraphChirp(): void {
     if (!this.ctx || !this.sfxGain || this.muted) return;
     const now = this.ctx.currentTime;
@@ -944,6 +965,77 @@ export class ProceduralAudioEngine {
     }
   }
 
+  public setWeatherAudio(rainDensity: number, wetness: number, speedMps: number, underCover: boolean): void {
+    if (!this.ctx || !this.rainGain || !this.rainFilter || !this.sprayGain || !this.sprayFilter) return;
+    const now = this.ctx.currentTime;
+    const rd = this.muted ? 0 : Math.max(0, Math.min(1, rainDensity));
+    const wn = this.muted ? 0 : Math.max(0, Math.min(1, wetness));
+    const spdNorm = Math.max(0, Math.min(1, Math.abs(speedMps) / 55));
+
+    const rainTarget = rd * (underCover ? 0.025 : 0.095);
+    const rainCutoff = underCover ? 480 : 1650 + rd * 1200;
+    this.rainGain.gain.setTargetAtTime(rainTarget, now, 0.14);
+    this.rainFilter.frequency.setTargetAtTime(rainCutoff, now, 0.14);
+
+    const sprayTarget = wn * spdNorm * 0.075;
+    this.sprayGain.gain.setTargetAtTime(sprayTarget, now, 0.09);
+    this.sprayFilter.frequency.setTargetAtTime(2100 + spdNorm * 1900, now, 0.09);
+  }
+
+  public playStarChime(stars: 1 | 2 | 3): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const notes = stars === 3 ? [523.25, 659.25, 783.99, 1046.5] : stars === 2 ? [523.25, 659.25, 783.99] : [523.25, 659.25];
+    notes.forEach((freq, i) => {
+      if (!this.ctx || !this.sfxGain) return;
+      const o = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      o.type = i === notes.length - 1 ? 'triangle' : 'sine';
+      const t0 = now + i * 0.07;
+      o.frequency.setValueAtTime(freq, t0);
+      g.gain.setValueAtTime(0.001, t0);
+      g.gain.linearRampToValueAtTime(0.11, t0 + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.38);
+      o.connect(g);
+      g.connect(this.sfxGain);
+      o.start(t0);
+      o.stop(t0 + 0.4);
+    });
+  }
+
+  public playShiftClunk(): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    // Short mechanical gate thump on upshift
+    const o = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    o.type = 'triangle';
+    o.frequency.setValueAtTime(165, now);
+    o.frequency.exponentialRampToValueAtTime(52, now + 0.065);
+    g.gain.setValueAtTime(0.14, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+    o.connect(g);
+    g.connect(this.sfxGain);
+    o.start(now);
+    o.stop(now + 0.085);
+    if (this.noiseBuffer) {
+      const n = this.ctx.createBufferSource();
+      n.buffer = this.noiseBuffer;
+      const f = this.ctx.createBiquadFilter();
+      f.type = 'bandpass';
+      f.frequency.value = 1100;
+      f.Q.value = 2.0;
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(0.07, now);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
+      n.connect(f);
+      f.connect(ng);
+      ng.connect(this.sfxGain);
+      n.start(now);
+      n.stop(now + 0.05);
+    }
+  }
+
   public dispose(): void {
     if (this.musicTimer !== null) {
       window.clearTimeout(this.musicTimer);
@@ -958,6 +1050,8 @@ export class ProceduralAudioEngine {
       this.turboOsc?.stop();
       this.screechSource?.stop();
       this.surfaceSource?.stop();
+      this.rainSource?.stop();
+      this.spraySource?.stop();
       this.sirenOsc?.stop();
       this.ctx?.close();
     } catch {

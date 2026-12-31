@@ -47,6 +47,7 @@ export interface CityMeshBundle {
   chopperSpotlight: THREE.Group;
   setTimeOfDay: (tod: TimeOfDay) => void;
   setWeatherWetness: (wetness: number) => void;
+  updateWeatherUniforms: (time: number, rainDensity: number, wetness: number) => void;
   updateWater: (time: number) => void;
   updateTrafficSignals: (simTime: number) => void;
 }
@@ -135,20 +136,106 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
   waterRing.position.y = -0.22;
   group.add(waterRing);
 
-  // Master asphalt PBR material (1024px damp evening tarmac + subtle normalMap + wet puddle mirror glow)
+  // Shared weather uniforms injected into road asphalt shader for puddle roughness breakup & rain ripples
+  const roadWeatherUniforms = {
+    uWetness: { value: 0.12 },
+    uRainDensity: { value: 0.0 },
+    uRainTime: { value: 0.0 },
+  };
+  const applyRoadPuddleShader = (mat: THREE.MeshStandardMaterial) => {
+    mat.customProgramCacheKey = () => 'bayshore-road-puddle-v1';
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uWetness = roadWeatherUniforms.uWetness;
+      shader.uniforms.uRainDensity = roadWeatherUniforms.uRainDensity;
+      shader.uniforms.uRainTime = roadWeatherUniforms.uRainTime;
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+           varying vec3 vRoadWorldPos;`
+        )
+        .replace(
+          '#include <worldpos_vertex>',
+          `#include <worldpos_vertex>
+           vec4 roadWp = vec4( transformed, 1.0 );
+           #ifdef USE_INSTANCING
+             roadWp = instanceMatrix * roadWp;
+           #endif
+           roadWp = modelMatrix * roadWp;
+           vRoadWorldPos = roadWp.xyz;`
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+           uniform float uWetness;
+           uniform float uRainDensity;
+           uniform float uRainTime;
+           varying vec3 vRoadWorldPos;
+           float roadHash(vec2 p) {
+             p = fract(p * vec2(127.1, 311.7));
+             p += dot(p, p + 34.2);
+             return fract(p.x * p.y);
+           }
+           float roadNoise(vec2 p) {
+             vec2 i = floor(p);
+             vec2 f = fract(p);
+             f = f * f * (3.0 - 2.0 * f);
+             return mix(
+               mix(roadHash(i), roadHash(i + vec2(1.0, 0.0)), f.x),
+               mix(roadHash(i + vec2(0.0, 1.0)), roadHash(i + vec2(1.0, 1.0)), f.x),
+               f.y
+             );
+           }`
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          `#include <roughnessmap_fragment>
+           float p1 = roadNoise(vRoadWorldPos.xz * 0.055);
+           float p2 = roadNoise(vRoadWorldPos.xz * 0.14 + vec2(13.7, 7.2));
+           float puddleField = p1 * 0.68 + p2 * 0.32;
+           float puddleMask = smoothstep(0.56 - uWetness * 0.24, 0.72 - uWetness * 0.18, puddleField) * smoothstep(0.04, 0.35, uWetness);
+           // Keep dry tarmac matte so low-angle sunset glare breaks up into realistic puddles
+           roughnessFactor = mix(max(roughnessFactor, 0.78 - uWetness * 0.22), 0.14 + (1.0 - uWetness) * 0.18, puddleMask);
+           if (uRainDensity > 0.04 && puddleMask > 0.2) {
+             float camDist = distance(cameraPosition, vRoadWorldPos);
+             float distFade = 1.0 - smoothstep(18.0, 48.0, camDist);
+             if (distFade > 0.02) {
+               vec2 cell = floor(vRoadWorldPos.xz * 0.65);
+               vec2 fp = fract(vRoadWorldPos.xz * 0.65) - 0.5;
+               float phase = fract(uRainTime * 1.1 + roadHash(cell));
+               float rDist = abs(length(fp) - phase * 0.40);
+               float ring = smoothstep(0.095, 0.018, rDist) * (1.0 - phase) * uRainDensity * puddleMask * distFade;
+               roughnessFactor = clamp(roughnessFactor + ring * 0.26, 0.12, 1.0);
+             }
+           }`
+        )
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+           float dP1 = roadNoise(vRoadWorldPos.xz * 0.055);
+           float dP2 = roadNoise(vRoadWorldPos.xz * 0.14 + vec2(13.7, 7.2));
+           float dMask = smoothstep(0.56 - uWetness * 0.24, 0.72 - uWetness * 0.18, dP1 * 0.68 + dP2 * 0.32) * smoothstep(0.04, 0.35, uWetness);
+           diffuseColor.rgb *= (1.0 - dMask * 0.26);`
+        );
+    };
+  };
+
+  // Master asphalt PBR material (1024px damp evening tarmac + subtle normalMap + wet puddle breakup)
   const asphaltMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: asphaltPBR.map,
     roughnessMap: asphaltPBR.roughnessMap,
     normalMap: asphaltPBR.normalMap,
     normalScale: new THREE.Vector2(0.14, 0.14),
-    roughness: 0.88,
-    metalness: 0.1,
-    envMapIntensity: 0.96,
+    roughness: 0.94,
+    metalness: 0.08,
+    envMapIntensity: 0.72,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
   });
+  applyRoadPuddleShader(asphaltMat);
 
   // Sidewalk concrete PBR material with normal-mapped expansion joints
   const sidewalkMat = new THREE.MeshStandardMaterial({
@@ -188,6 +275,7 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
     mat.map = tA;
     mat.roughnessMap = tR;
     mat.normalMap = tN;
+    applyRoadPuddleShader(mat);
     roadMaterials.push(mat);
 
     const road = new THREE.Mesh(geo, mat);
@@ -1345,23 +1433,29 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
   let currentWetness = -1;
   const setWeatherWetness = (wetness: number) => {
     const w = Math.max(0, Math.min(1, wetness));
+    roadWeatherUniforms.uWetness.value = w;
     if (Math.abs(w - currentWetness) < 0.015) return;
     currentWetness = w;
-    // Dry matte tarmac (roughness ~1.04, env 0.36) ↔ rain-slick puddles (roughness ~0.64, env 0.92)
-    const rough = 1.04 - w * 0.40;
-    const envInt = 0.36 + w * 0.56;
-    const shade = 1.0 - w * 0.18;
+    // Base tarmac stays slightly matte so procedural puddle shader provides crisp specular contrast
+    const rough = 1.02 - w * 0.24;
+    const envInt = 0.34 + w * 0.48;
+    const shade = 1.0 - w * 0.14;
     asphaltMat.roughness = rough;
     asphaltMat.envMapIntensity = envInt;
     asphaltMat.color.setRGB(shade, shade, shade);
-    sidewalkMat.roughness = 0.96 - w * 0.28;
-    sidewalkMat.envMapIntensity = 0.25 + w * 0.45;
+    sidewalkMat.roughness = 0.96 - w * 0.24;
+    sidewalkMat.envMapIntensity = 0.25 + w * 0.40;
     for (let i = 0; i < roadMaterials.length; i++) {
       const m = roadMaterials[i];
       m.roughness = rough;
       m.envMapIntensity = envInt;
       m.color.setRGB(shade, shade, shade);
     }
+  };
+  const updateWeatherUniforms = (simTime: number, rainDensity: number, wetness: number) => {
+    roadWeatherUniforms.uRainTime.value = simTime;
+    roadWeatherUniforms.uRainDensity.value = Math.max(0, Math.min(1, rainDensity));
+    setWeatherWetness(wetness);
   };
   setWeatherWetness(0.12);
 
@@ -1386,6 +1480,7 @@ export function buildBayshoreCity(world: BayshoreWorld, maxAnisotropy = 4): City
     chopperSpotlight,
     setTimeOfDay,
     setWeatherWetness,
+    updateWeatherUniforms,
     updateWater,
     updateTrafficSignals,
   };

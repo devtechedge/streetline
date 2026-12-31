@@ -1339,9 +1339,31 @@ export function buildTrafficMesh(color: string, includeRunningLights = true): TH
     sigR.position.set(0.82, 0.66, 2.16);
     sigR.visible = false;
     g.add(sigL, sigR);
+
+    // Subtle night/storm forward headlight pools toggled by distance and time-of-day
+    const coneGeo = new THREE.ConeGeometry(1.65, 9.5, 10, 1, true);
+    coneGeo.rotateX(Math.PI / 2);
+    coneGeo.translate(0, 0, -4.75);
+    const coneMat = new THREE.MeshBasicMaterial({
+      color: '#fff2cf',
+      transparent: true,
+      opacity: 0.085,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const coneL = new THREE.Mesh(coneGeo, coneMat);
+    coneL.position.set(-0.58, 0.42, -2.18);
+    coneL.visible = false;
+    const coneR = new THREE.Mesh(coneGeo, coneMat);
+    coneR.position.set(0.58, 0.42, -2.18);
+    coneR.visible = false;
+    g.add(coneL, coneR);
+
     g.userData.taillightMat = tlMat;
     g.userData.sigL = sigL;
     g.userData.sigR = sigR;
+    g.userData.headlightCones = [coneL, coneR];
   } else {
     const tlMat = new THREE.MeshBasicMaterial({ color: '#6b1018' });
     [-0.58, 0.58].forEach((hx) => {

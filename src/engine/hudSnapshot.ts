@@ -17,7 +17,7 @@ import { BayshoreWorld, getDistrictAt } from '../core/world';
 import { LockdownState } from '../core/modes/lockdown';
 import { StreetRaceState } from '../core/modes/streetRace';
 
-import { ActiveWeather, RadioStationId, WeatherPreset } from '../core/types';
+import { ActiveWeather, RadioStationId, ReplayCameraMode, WeatherPreset } from '../core/types';
 import { getCopRankFromXp } from '../core/economy';
 
 export interface HudBuildInput {
@@ -51,6 +51,11 @@ export interface HudBuildInput {
   replaySpeed?: number;
   replayProgress?: number;
   replayDuration?: number;
+  replayCamera?: ReplayCameraMode;
+  replayLetterbox?: boolean;
+  driftZoneLabel?: string | null;
+  driftZoneScore?: number;
+  driftZoneTarget?: number;
   lastGhostCode?: string | null;
 }
 
@@ -176,6 +181,17 @@ export class HudSnapshotBuilder {
       splitDeltaSec: inp.splitDeltaSec,
       lookBack: inp.lookBack,
       copRank: getCopRankFromXp(save.copRankXp),
+      copRankXp: save.copRankXp ?? 0,
+      totalActivityStars: (() => {
+        const map = save.bestActivityStars ?? {};
+        let sum = 0;
+        for (const v of Object.values(map)) sum += Math.min(3, Math.max(0, v));
+        return sum;
+      })(),
+      totalActivityMaxStars: world.activities.filter((a) => a.kind === 'speedTrap' || a.kind === 'driftZone').length * 3,
+      driftZoneLabel: inp.driftZoneLabel,
+      driftZoneScore: inp.driftZoneScore,
+      driftZoneTarget: inp.driftZoneTarget,
       touchSensitivity: save.settings.touchSensitivity ?? 1.0,
       photoModeActive: inp.photoModeActive,
       replayActive: inp.replayActive,
@@ -183,6 +199,8 @@ export class HudSnapshotBuilder {
       replaySpeed: inp.replaySpeed,
       replayProgress: inp.replayProgress,
       replayDuration: inp.replayDuration,
+      replayCamera: inp.replayCamera,
+      replayLetterbox: inp.replayLetterbox,
       lastGhostCode: inp.lastGhostCode,
     };
   }

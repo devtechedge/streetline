@@ -160,6 +160,16 @@ export function stepStreetRace(state: StreetRaceState, player: VehicleState, dt:
       }
     }
     const photoFinish = closestTimeGap <= 0.25 || closestGapDist <= 14;
+    const photoFinishMarginSec = photoFinish
+      ? Number(
+          Math.max(
+            0.01,
+            Number.isFinite(closestTimeGap) && closestTimeGap < 10
+              ? closestTimeGap
+              : closestGapDist / Math.max(12, Math.abs(player.speed))
+          ).toFixed(2)
+        )
+      : undefined;
 
     let sideBetPayout = 0;
     if (state.sideBetRival && state.sideBetAmount > 0) {
@@ -176,7 +186,7 @@ export function stepStreetRace(state: StreetRaceState, player: VehicleState, dt:
       title: state.course.name,
       won,
       reason: photoFinish && won
-        ? 'Photo finish — 1st place by a bumper!'
+        ? `Photo finish — 1st place by ${photoFinishMarginSec?.toFixed(2) ?? '0.05'}s!`
         : won
           ? 'Finished 1st place!'
           : `Finished ${pos}${pos === 2 ? 'nd' : pos === 3 ? 'rd' : 'th'} place`,
@@ -189,6 +199,7 @@ export function stepStreetRace(state: StreetRaceState, player: VehicleState, dt:
       sideBetOutcome,
       sideBetPayout,
       photoFinish,
+      photoFinishMarginSec,
     };
     return { checkpointHit, completed: true };
   }

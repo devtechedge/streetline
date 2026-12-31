@@ -12,6 +12,8 @@ export interface PhotoCameraPose {
   vignette: boolean;
   letterbox: boolean;
   hideUi: boolean;
+  grid: boolean;
+  headlights: boolean;
 }
 
 export class PhotoModeController {
@@ -27,6 +29,8 @@ export class PhotoModeController {
     vignette: true,
     letterbox: false,
     hideUi: false,
+    grid: false,
+    headlights: true,
   };
 
   private readonly _up = new THREE.Vector3(0, 1, 0);
@@ -43,6 +47,8 @@ export class PhotoModeController {
     this.pose.tiltDeg = 0;
     this.pose.exposureBias = 0;
     this.pose.hideUi = false;
+    this.pose.grid = false;
+    this.pose.headlights = true;
   }
 
   public exit(): void {
@@ -96,6 +102,8 @@ export class PhotoModeController {
       vignette: this.pose.vignette,
       letterbox: this.pose.letterbox,
       hideUi: this.pose.hideUi,
+      grid: this.pose.grid,
+      headlights: this.pose.headlights,
     };
   }
 }

@@ -17,7 +17,7 @@ import {
   Maximize2,
   Minimize2,
 } from 'lucide-react';
-import { HudSnapshot, InputState } from '../core/types';
+import { HudSnapshot, InputState, ReplayCameraMode } from '../core/types';
 import { BayshoreWorld } from '../core/world';
 
 interface HudProps {
@@ -36,6 +36,8 @@ interface HudProps {
   onReplayTogglePause?: () => void;
   onReplaySpeed?: (speed: number) => void;
   onReplayScrub?: (norm: number) => void;
+  onReplayCamera?: (mode: ReplayCameraMode) => void;
+  onReplayToggleLetterbox?: () => void;
   onReplayExit?: () => void;
 }
 
@@ -55,6 +57,8 @@ export const Hud = React.memo(function Hud({
   onReplayTogglePause,
   onReplaySpeed,
   onReplayScrub,
+  onReplayCamera,
+  onReplayToggleLetterbox,
   onReplayExit,
 }: HudProps) {
   const mapCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -259,11 +263,41 @@ export const Hud = React.memo(function Hud({
         </div>
       )}
 
-      {/* Next checkpoint distance badge */}
+      {/* Next checkpoint distance badge + live Ghost split delta */}
       {!minimal && ev?.nextCheckpointDist !== undefined && (ev.countdownSec ?? 0) <= 0.05 && (
-        <div className="absolute top-16 left-1/2 -translate-x-1/2 px-3 py-1 bg-black/65 border-b-2 border-[#f5d000] flex items-center gap-2 text-xs font-extrabold tracking-widest uppercase">
-          <span style={{ color: accentHex }}>NEXT</span>
-          <span className="text-white tabular-nums">{ev.nextCheckpointDist}m</span>
+        <div className="absolute top-16 left-1/2 -translate-x-1/2 flex items-center gap-2">
+          <div className="px-3 py-1 bg-black/65 border-b-2 border-[#f5d000] flex items-center gap-2 text-xs font-extrabold tracking-widest uppercase">
+            <span style={{ color: accentHex }}>NEXT</span>
+            <span className="text-white tabular-nums">{ev.nextCheckpointDist}m</span>
+          </div>
+          {hud.splitDeltaSec !== undefined && hud.splitDeltaSec !== null && (
+            <div
+              data-testid="split-delta-badge"
+              className="px-2.5 py-1 bg-black/75 border-b-2 text-xs font-telemetry font-bold tabular-nums"
+              style={{
+                borderColor: hud.splitDeltaSec <= 0 ? (cb ? '#38bdf8' : '#00f0ff') : (cb ? '#f97316' : '#ff1f5a'),
+                color: hud.splitDeltaSec <= 0 ? (cb ? '#38bdf8' : '#00f0ff') : (cb ? '#f97316' : '#ff1f5a'),
+              }}
+            >
+              {hud.splitDeltaSec <= 0 ? `${hud.splitDeltaSec.toFixed(2)}s` : `+${hud.splitDeltaSec.toFixed(2)}s`}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Live Drift Zone Activity Score Banner */}
+      {!minimal && hud.driftZoneLabel && !hud.replayActive && (
+        <div
+          data-testid="drift-zone-banner"
+          className="fixed top-28 left-1/2 -translate-x-1/2 hud-panel px-4 py-1.5 border-b-2 border-[#ff2e93] text-center min-w-[200px]"
+        >
+          <div className="text-[10px] font-display uppercase text-[#ff2e93]">{hud.driftZoneLabel}</div>
+          <div className="text-sm font-telemetry font-bold text-white tabular-nums">
+            {(hud.driftZoneScore ?? 0).toLocaleString()}
+            {hud.driftZoneTarget ? (
+              <span className="text-slate-400 text-[10px] ml-1">/ {hud.driftZoneTarget.toLocaleString()} PTS</span>
+            ) : null}
+          </div>
         </div>
       )}
 
@@ -794,17 +828,48 @@ export const Hud = React.memo(function Hud({
         )}
       </div>
 
-      {/* Compact Action Replay Bar */}
+      {/* Optional Cinema Letterbox Bars in Replay Mode */}
+      {hud.replayActive && hud.replayLetterbox && (
+        <>
+          <div className="pointer-events-none fixed inset-x-0 top-0 h-11 bg-black/95" />
+          <div className="pointer-events-none fixed inset-x-0 bottom-0 h-11 bg-black/95" />
+        </>
+      )}
+
+      {/* Compact Action Replay Bar with Camera Presets */}
       {hud.replayActive && (
         <div
           data-testid="replay-bar"
-          className="fixed bottom-4 left-1/2 -translate-x-1/2 w-[min(92vw,520px)] hud-panel p-2.5 pointer-events-auto flex flex-col gap-1.5"
+          className="fixed bottom-4 left-1/2 -translate-x-1/2 w-[min(94vw,600px)] hud-panel p-2.5 pointer-events-auto flex flex-col gap-1.5"
         >
-          <div className="flex items-center justify-between gap-2 text-[10px] font-telemetry uppercase">
+          <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px] font-telemetry uppercase">
             <span className="text-[#00f0ff] font-bold">
               Replay · {((hud.replayProgress ?? 0) * (hud.replayDuration ?? 0)).toFixed(1)}s / {(hud.replayDuration ?? 0).toFixed(1)}s
             </span>
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1">
+              {(['chase', 'heli', 'trackside', 'hood'] as ReplayCameraMode[]).map((cam) => (
+                <button
+                  key={cam}
+                  type="button"
+                  onClick={() => onReplayCamera?.(cam)}
+                  className={`px-1.5 py-0.5 border cursor-pointer ${
+                    (hud.replayCamera ?? 'chase') === cam
+                      ? 'bg-[#00f0ff] text-[#0c0e12] border-[#00f0ff] font-bold'
+                      : 'border-white/20 text-slate-300'
+                  }`}
+                >
+                  {cam === 'trackside' ? 'Track' : cam}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => onReplayToggleLetterbox?.()}
+                className={`px-1.5 py-0.5 border cursor-pointer ${
+                  hud.replayLetterbox ? 'border-[#f5d000] text-[#f5d000]' : 'border-white/20 text-slate-300'
+                }`}
+              >
+                21:9
+              </button>
               <button
                 type="button"
                 onClick={() => onReplayTogglePause?.()}

@@ -80,6 +80,7 @@ const saveSchema = z.object({
   contractsDayKey: z.number().optional(),
   rivalStats: z.record(z.string(), z.object({ wins: z.number().nonnegative(), losses: z.number().nonnegative() })).optional(),
   bestActivityStars: z.record(z.string(), z.number().min(0).max(3)).optional(),
+  bestActivityScores: z.record(z.string(), z.number().nonnegative()).optional(),
   extractedHotRides: z.array(z.string()).optional(),
   copRankXp: z.number().nonnegative().optional(),
   speedPassXp: z.number().nonnegative(),

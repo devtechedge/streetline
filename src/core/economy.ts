@@ -232,6 +232,7 @@ export function createDefaultSave(): SaveDataV1 {
     contractsDayKey: 111,
     rivalStats: {},
     bestActivityStars: {},
+    bestActivityScores: {},
     extractedHotRides: [],
     copRankXp: 0,
     speedPassXp: 0,
@@ -400,6 +401,14 @@ export function migrateSave(raw: unknown): SaveDataV1 {
       const out: Record<string, number> = {};
       for (const [k, v] of Object.entries(obj.bestActivityStars)) {
         if (typeof v === 'number' && Number.isFinite(v)) out[k] = Math.max(0, Math.min(3, Math.round(v)));
+      }
+      return out;
+    })(),
+    bestActivityScores: (() => {
+      if (!obj.bestActivityScores || typeof obj.bestActivityScores !== 'object') return {};
+      const out: Record<string, number> = {};
+      for (const [k, v] of Object.entries(obj.bestActivityScores)) {
+        if (typeof v === 'number' && Number.isFinite(v)) out[k] = Math.max(0, Math.round(v));
       }
       return out;
     })(),

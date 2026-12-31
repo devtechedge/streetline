@@ -35,6 +35,8 @@ function StreetlineShell() {
     exposureBias: 0,
     vignette: true,
     letterbox: false,
+    grid: false,
+    headlights: true,
   });
 
   const recordingSupported =
@@ -307,6 +309,8 @@ function StreetlineShell() {
           onReplayTogglePause={() => engineRef.current?.setReplayPaused(!(hud.replayPaused ?? false))}
           onReplaySpeed={(speed) => engineRef.current?.setReplaySpeed(speed)}
           onReplayScrub={(norm) => engineRef.current?.scrubReplay(norm)}
+          onReplayCamera={(mode) => engineRef.current?.setReplayCamera(mode)}
+          onReplayToggleLetterbox={() => engineRef.current?.toggleReplayLetterbox()}
           onReplayExit={() => engineRef.current?.exitReplay()}
         />
       )}
@@ -320,6 +324,8 @@ function StreetlineShell() {
             exposureBias={photoState.exposureBias}
             vignette={photoState.vignette}
             letterbox={photoState.letterbox}
+            grid={photoState.grid}
+            headlights={photoState.headlights}
             timeOfDay={hud.timeOfDay}
             weather={hud.weatherPreset ?? 'clear'}
             onOrbit={(dx, dy) => engineRef.current?.orbitPhotoMode(dx, dy)}
@@ -358,6 +364,14 @@ function StreetlineShell() {
         <Suspense fallback={null}>
           <MapOverlay
             save={save}
+            world={world}
+            playerX={hud?.playerX ?? 0}
+            playerZ={hud?.playerZ ?? 42}
+            playerHeading={hud?.playerHeading ?? 0}
+            onFastTravel={(x, z) => {
+              engineRef.current?.fastTravelTo(x, z);
+              setPhase('playing');
+            }}
             onLaunchMode={handleLaunchMode}
             onUpdateSave={(next) => applySave(next, false)}
             onResetSave={() => {
@@ -406,6 +420,8 @@ function StreetlineShell() {
                 exposureBias: st.exposureBias,
                 vignette: st.vignette,
                 letterbox: st.letterbox,
+                grid: Boolean(st.grid),
+                headlights: st.headlights ?? true,
               });
             }
             setPhase('playing');

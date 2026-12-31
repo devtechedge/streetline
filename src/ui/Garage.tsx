@@ -294,6 +294,7 @@ export function Garage({ save, onUpdateSave, onPreviewRev, onClose }: GarageProp
               {VEHICLE_CATALOG.map((v) => {
                 const owned = save.ownedVehicleIds.includes(v.id);
                 const selected = save.selectedVehicleId === v.id;
+                const vaulted = (save.extractedHotRides ?? []).includes(v.id);
                 const canAfford = save.bankedCash >= v.basePrice;
                 return (
                   <button
@@ -310,8 +311,8 @@ export function Garage({ save, onUpdateSave, onPreviewRev, onClose }: GarageProp
                   >
                     <div className="flex items-center justify-between text-[10px] font-telemetry">
                       <span className="text-slate-400">{v.brand}</span>
-                      <span className={v.isBike ? 'text-[#10b981]' : v.isHotRide ? 'text-[#00f0ff]' : 'text-slate-400'}>
-                        {v.isBike ? 'BIKE' : v.isHotRide ? 'HOT RIDE' : v.drivetrain}
+                      <span className={vaulted ? 'text-[#f5d000] font-bold' : v.isBike ? 'text-[#10b981]' : v.isHotRide ? 'text-[#00f0ff]' : 'text-slate-400'}>
+                        {vaulted ? 'VAULTED' : v.isBike ? 'BIKE' : v.isHotRide ? 'HOT RIDE' : v.drivetrain}
                       </span>
                     </div>
                     <div className="font-display text-xs text-white truncate mt-0.5">{v.name}</div>

@@ -38,12 +38,21 @@ export function WorldMapCanvas({
   const [pan, setPan] = useState<{ x: number; z: number }>({ x: playerX * 0.25, z: playerZ * 0.25 });
   const [selected, setSelected] = useState<WorldActivity | null>(null);
   const [hovered, setHovered] = useState<WorldActivity | null>(null);
+  const [resizeTick, setResizeTick] = useState(0);
   const dragRef = useRef<{ active: boolean; moved: boolean; x: number; y: number }>({
     active: false,
     moved: false,
     x: 0,
     y: 0,
   });
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => setResizeTick((t) => t + 1));
+    ro.observe(canvas);
+    return () => ro.disconnect();
+  }, []);
 
   const visibleActivities = useMemo(() => {
     return world.activities.filter((act) => {
@@ -204,7 +213,7 @@ export function WorldMapCanvas({
     ctx.restore();
 
     ctx.restore();
-  }, [world, save.bestActivityStars, visibleActivities, pan, zoom, playerX, playerZ, playerHeading, selected, hovered]);
+  }, [world, save.bestActivityStars, visibleActivities, pan, zoom, playerX, playerZ, playerHeading, selected, hovered, resizeTick]);
 
   const pickActivityAt = (clientX: number, clientY: number): WorldActivity | null => {
     const canvas = canvasRef.current;

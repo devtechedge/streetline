@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { X, Flag, Flame, Shield, Sun, Sunset, Moon, Zap, Trophy, CheckCircle2, Settings, RotateCcw, Gamepad2, Map as MapIcon, Star } from 'lucide-react';
 import { GameModeId, GraphicsQuality, HotPursuitRole, RadioStationId, SaveDataV1, TimeOfDay, WeatherPreset } from '../core/types';
 import { COP_XP_PER_RANK, RIVAL_SIDE_BETS, claimContract, claimSpeedPassTier, getCopRankFromXp, getSpeedPassReward, hasBeatenAllRivals, startNewSeason } from '../core/economy';
@@ -68,6 +68,16 @@ export function MapOverlay({
   const [listeningKey, setListeningKey] = useState<'shiftUpKey' | 'shiftDownKey' | null>(null);
   const [ghostInput, setGhostInput] = useState('');
   const [ghostMsg, setGhostMsg] = useState('');
+  const latestSaveRef = useRef(save);
+  useEffect(() => {
+    latestSaveRef.current = save;
+  }, [save]);
+  const patchSettings = (patch: Partial<SaveDataV1['settings']>) => {
+    const cur = latestSaveRef.current;
+    const next: SaveDataV1 = { ...cur, settings: { ...cur.settings, ...patch } };
+    latestSaveRef.current = next;
+    onUpdateSave(next);
+  };
 
   useEffect(() => {
     if (!listeningKey) return;
@@ -221,6 +231,7 @@ export function MapOverlay({
               <button
                 key={t.id}
                 type="button"
+                aria-label={t.label}
                 onClick={() => setTab(t.id)}
                 className={`px-2.5 sm:px-3.5 py-1.5 text-[11px] sm:text-xs font-display uppercase inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
                   tab === t.id ? 'bg-[#f5d000] text-[#0c0e12]' : 'text-slate-300 hover:bg-white/10'
@@ -262,6 +273,50 @@ export function MapOverlay({
 
         {/* Body */}
         <div className="p-5 overflow-y-auto sl-scroll flex-1">
+          {(tab === 'events' || tab === 'world') && (() => {
+            const copRank = getCopRankFromXp(save.copRankXp);
+            const copXpInto = (save.copRankXp ?? 0) % COP_XP_PER_RANK;
+            const perks = getCopRankPerks(copRank);
+            const starValues = Object.values(save.bestActivityStars ?? {});
+            const totalStars = starValues.reduce((acc, v) => acc + Math.max(0, Math.min(3, v)), 0);
+            const maxStars = world ? world.activities.filter((a) => a.kind === 'speedTrap' || a.kind === 'driftZone').length * 3 : 54;
+            const vaulted = save.extractedHotRides?.length ?? 0;
+            return (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] font-telemetry mb-4">
+                <div className="bg-black/45 border border-[#00f0ff]/30 px-3 py-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[#00f0ff] font-display uppercase">Cop Rank {copRank}</span>
+                    <span className="text-slate-400">{copXpInto}/{COP_XP_PER_RANK} XP</span>
+                  </div>
+                  <div className="h-1 bg-white/10 mt-1">
+                    <div className="h-full bg-[#00f0ff]" style={{ width: `${(copXpInto / COP_XP_PER_RANK) * 100}%` }} />
+                  </div>
+                  <div className="text-[9px] text-[#10b981] mt-1">
+                    {perks.badge}{perks.empCooldownMult < 1 ? ` · EMP -${Math.round((1 - perks.empCooldownMult) * 100)}% CD` : ''}
+                  </div>
+                </div>
+                <div className="bg-black/45 border border-[#f5d000]/30 px-3 py-2 flex items-center justify-between">
+                  <div>
+                    <div className="text-[#f5d000] font-display uppercase flex items-center gap-1">
+                      <Star className="w-3.5 h-3.5 fill-[#f5d000]" /> Activity Stars
+                    </div>
+                    <div className="text-[9px] text-slate-400">Speed Traps & Drift Zones</div>
+                  </div>
+                  <span className="text-base font-bold text-white" data-testid="map-stars-count">
+                    {totalStars}/{maxStars}
+                  </span>
+                </div>
+                <div className="bg-black/45 border border-[#ff2e93]/30 px-3 py-2 flex items-center justify-between">
+                  <div>
+                    <div className="text-[#ff2e93] font-display uppercase">Vaulted Rides</div>
+                    <div className="text-[9px] text-slate-400">Lockdown Extractions</div>
+                  </div>
+                  <span className="text-base font-bold text-white">{vaulted}</span>
+                </div>
+              </div>
+            );
+          })()}
+
           {tab === 'world' && world && (
             <WorldMapCanvas
               world={world}
@@ -278,50 +333,6 @@ export function MapOverlay({
 
           {tab === 'events' && (
             <div className="space-y-4">
-              {/* Career Progress Strip: Cop Rank, Activity Stars & Extracted Hot Rides */}
-              {(() => {
-                const copRank = getCopRankFromXp(save.copRankXp);
-                const copXpInto = (save.copRankXp ?? 0) % COP_XP_PER_RANK;
-                const perks = getCopRankPerks(copRank);
-                const starValues = Object.values(save.bestActivityStars ?? {});
-                const totalStars = starValues.reduce((acc, v) => acc + Math.max(0, Math.min(3, v)), 0);
-                const maxStars = world ? world.activities.filter((a) => a.kind === 'speedTrap' || a.kind === 'driftZone').length * 3 : 54;
-                const vaulted = save.extractedHotRides?.length ?? 0;
-                return (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] font-telemetry">
-                    <div className="bg-black/45 border border-[#00f0ff]/30 px-3 py-2">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[#00f0ff] font-display uppercase">Cop Rank {copRank}</span>
-                        <span className="text-slate-400">{copXpInto}/{COP_XP_PER_RANK} XP</span>
-                      </div>
-                      <div className="h-1 bg-white/10 mt-1">
-                        <div className="h-full bg-[#00f0ff]" style={{ width: `${(copXpInto / COP_XP_PER_RANK) * 100}%` }} />
-                      </div>
-                      <div className="text-[9px] text-[#10b981] mt-1">
-                        {perks.badge}{perks.empCooldownMult < 1 ? ` · EMP -${Math.round((1 - perks.empCooldownMult) * 100)}% CD` : ''}
-                      </div>
-                    </div>
-                    <div className="bg-black/45 border border-[#f5d000]/30 px-3 py-2 flex items-center justify-between">
-                      <div>
-                        <div className="text-[#f5d000] font-display uppercase flex items-center gap-1">
-                          <Star className="w-3.5 h-3.5 fill-[#f5d000]" /> Activity Stars
-                        </div>
-                        <div className="text-[9px] text-slate-400">Speed Traps & Drift Zones</div>
-                      </div>
-                      <span className="text-base font-bold text-white" data-testid="map-stars-count">
-                        {totalStars}/{maxStars}
-                      </span>
-                    </div>
-                    <div className="bg-black/45 border border-[#ff2e93]/30 px-3 py-2 flex items-center justify-between">
-                      <div>
-                        <div className="text-[#ff2e93] font-display uppercase">Vaulted Rides</div>
-                        <div className="text-[9px] text-slate-400">Lockdown Extractions</div>
-                      </div>
-                      <span className="text-base font-bold text-white">{vaulted}</span>
-                    </div>
-                  </div>
-                );
-              })()}
               {/* Career Qualifier / Week 4 The Grand Finale Banner */}
               <div className="flex flex-wrap items-center justify-between gap-3 bg-gradient-to-r from-[#f5d000]/15 via-black/50 to-[#ff1f5a]/15 p-3 border border-[#f5d000]/35 text-xs font-telemetry">
                 <div>
@@ -707,12 +718,7 @@ export function MapOverlay({
                         key={w.id}
                         type="button"
                         data-testid={`weather-preset-${w.id}`}
-                        onClick={() =>
-                          onUpdateSave({
-                            ...save,
-                            settings: { ...save.settings, weather: w.id },
-                          })
-                        }
+                        onClick={() => patchSettings({ weather: w.id })}
                         className={`py-2 uppercase font-display text-[10px] border cursor-pointer ${
                           (save.settings.weather ?? 'clear') === w.id
                             ? 'bg-[#f5d000] text-[#0c0e12] border-[#f5d000]'
@@ -810,12 +816,7 @@ export function MapOverlay({
                     value={save.settings.sfxVolume ?? 0.85}
                     data-testid="sfx-volume-slider"
                     aria-label="SFX Volume"
-                    onChange={(e) =>
-                      onUpdateSave({
-                        ...save,
-                        settings: { ...save.settings, sfxVolume: Number(e.target.value) },
-                      })
-                    }
+                    onChange={(e) => patchSettings({ sfxVolume: Number(e.target.value) })}
                     className="sl-slider w-full"
                   />
                 </div>
